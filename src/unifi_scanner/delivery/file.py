@@ -1,10 +1,10 @@
 """File-based report delivery with retention management."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
-from typing import List, Literal, Optional
 import tempfile
-import shutil
+from typing import List, Literal, Optional
 
 import structlog
 
@@ -54,9 +54,27 @@ class FileDelivery:
         from zoneinfo import ZoneInfo
 
         tz = ZoneInfo(self.timezone)
-        timestamp = report.generated_at.astimezone(tz)
+        gen_at = (
+            report.generated_at.replace(tzinfo=timezone.utc)
+            if report.generated_at.tzinfo is None
+            else report.generated_at
+        )
+        timestamp = gen_at.astimezone(tz)
         date_str = timestamp.strftime("%Y-%m-%d-%H%M")
         return f"unifi-report-{date_str}.{extension}"
+
+    def _unique_path(self, path: Path) -> Path:
+        """Avoid silently overwriting an existing report created in the same minute."""
+        if not path.exists():
+            return path
+        stem = path.stem
+        suffix = path.suffix
+        counter = 1
+        while True:
+            candidate = path.with_name(f"{stem}-{counter}{suffix}")
+            if not candidate.exists():
+                return candidate
+            counter += 1
 
     def _atomic_write(self, path: Path, content: str) -> None:
         """Write file atomically (write to temp, then rename).
@@ -73,7 +91,7 @@ class FileDelivery:
             with open(temp_fd, "w", encoding="utf-8") as f:
                 f.write(content)
             # Atomic rename (same filesystem)
-            shutil.move(temp_path, path)
+            os.replace(temp_path, path)
         except Exception:
             # Clean up temp file on failure
             Path(temp_path).unlink(missing_ok=True)
@@ -137,20 +155,20 @@ class FileDelivery:
         Raises:
             FileDeliveryError: If saving fails
         """
-        self._ensure_output_dir()
         saved_paths: List[Path] = []
 
         try:
+            self._ensure_output_dir()
             if self.file_format in ("html", "both") and html_content:
                 html_filename = self._generate_filename(report, "html")
-                html_path = self.output_dir / html_filename
+                html_path = self._unique_path(self.output_dir / html_filename)
                 self._atomic_write(html_path, html_content)
                 saved_paths.append(html_path)
                 log.info("report_saved", path=str(html_path), format="html")
 
             if self.file_format in ("text", "both") and text_content:
                 text_filename = self._generate_filename(report, "txt")
-                text_path = self.output_dir / text_filename
+                text_path = self._unique_path(self.output_dir / text_filename)
                 self._atomic_write(text_path, text_content)
                 saved_paths.append(text_path)
                 log.info("report_saved", path=str(text_path), format="text")

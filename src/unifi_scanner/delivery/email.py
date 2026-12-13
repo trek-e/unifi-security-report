@@ -1,9 +1,10 @@
 """SMTP email delivery for reports."""
 
-import smtplib
-import ssl
+from datetime import timezone
 from email.message import EmailMessage
 from email.utils import formatdate
+import smtplib
+import ssl
 from typing import List, Optional
 
 import structlog
@@ -40,6 +41,7 @@ class EmailDelivery:
         use_tls: bool = True,
         from_addr: str = "unifi-scanner@localhost",
         timezone: str = "UTC",
+        timeout: float = 30.0,
     ) -> None:
         """Initialize email delivery.
 
@@ -51,6 +53,7 @@ class EmailDelivery:
             use_tls: Enable TLS encryption
             from_addr: Sender email address
             timezone: Timezone for date formatting in subject
+            timeout: SMTP socket timeout in seconds
         """
         self.smtp_host = smtp_host
         self.smtp_port = smtp_port
@@ -59,6 +62,7 @@ class EmailDelivery:
         self.use_tls = use_tls
         self.from_addr = from_addr
         self.timezone = timezone
+        self.timeout = timeout
 
     def build_subject(self, report: Report) -> str:
         """Build email subject with optional severity prefix.
@@ -78,7 +82,12 @@ class EmailDelivery:
         from zoneinfo import ZoneInfo
 
         tz = ZoneInfo(self.timezone)
-        date_str = report.generated_at.astimezone(tz).strftime("%b %d, %Y")
+        gen_at = (
+            report.generated_at.replace(tzinfo=timezone.utc)
+            if report.generated_at.tzinfo is None
+            else report.generated_at
+        )
+        date_str = gen_at.astimezone(tz).strftime("%b %d, %Y")
 
         if report.severe_count > 0:
             return f"[{report.severe_count} SEVERE] UniFi Report - {date_str}"
@@ -126,19 +135,28 @@ class EmailDelivery:
             if self.use_tls and self.smtp_port == 465:
                 # Implicit TLS (SMTPS) - connection encrypted from start
                 with smtplib.SMTP_SSL(
-                    self.smtp_host, self.smtp_port, context=context
+                    self.smtp_host, self.smtp_port, context=context, timeout=self.timeout
                 ) as server:
                     if self.smtp_user and self.smtp_password:
                         server.login(self.smtp_user, self.smtp_password)
-                    server.sendmail(self.from_addr, recipients, msg.as_string())
+                    refused = server.sendmail(self.from_addr, recipients, msg.as_string())
             else:
                 # Explicit TLS (STARTTLS) or no TLS
-                with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
+                with smtplib.SMTP(
+                    self.smtp_host, self.smtp_port, timeout=self.timeout
+                ) as server:
                     if self.use_tls:
                         server.starttls(context=context)
                     if self.smtp_user and self.smtp_password:
                         server.login(self.smtp_user, self.smtp_password)
-                    server.sendmail(self.from_addr, recipients, msg.as_string())
+                    refused = server.sendmail(self.from_addr, recipients, msg.as_string())
+
+            if refused:
+                log.warning(
+                    "email_partial_refusal",
+                    refused_count=len(refused),
+                    refused_recipients=list(refused.keys()),
+                )
 
             log.info("email_sent", recipients_count=len(recipients), subject=subject)
 
@@ -173,6 +191,10 @@ class EmailDelivery:
         Returns:
             True if delivery succeeded, False otherwise
         """
+        if not recipients:
+            log.warning("email_skipped", reason="no recipients")
+            return False
+
         subject = self.build_subject(report)
         try:
             self.send(recipients, subject, html_content, text_content)

@@ -22,9 +22,11 @@ from unifi_scanner.api.exceptions import (
     ConnectionError,
     DeviceDetectionError,
     MultipleSitesError,
+    RateLimitError,
     SiteNotFoundError,
     UnifiAPIError,
 )
+from unifi_scanner.api.integration_client import UnifiIntegrationClient
 from unifi_scanner.api.session import create_retry_decorator, request_with_session_check
 from unifi_scanner.api.websocket import (
     BufferedEvent,
@@ -37,6 +39,7 @@ from unifi_scanner.api.ws_manager import WebSocketManager
 __all__ = [
     # Client
     "UnifiClient",
+    "UnifiIntegrationClient",
     # WebSocket
     "BufferedEvent",
     "UnifiWebSocketClient",
@@ -48,6 +51,7 @@ __all__ = [
     "ConnectionError",
     "DeviceDetectionError",
     "MultipleSitesError",
+    "RateLimitError",
     "SiteNotFoundError",
     "UnifiAPIError",
     # Endpoints

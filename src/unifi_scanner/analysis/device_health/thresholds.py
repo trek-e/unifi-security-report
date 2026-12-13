@@ -40,6 +40,10 @@ class HealthThresholds:
     uptime_warning: int = 90
     uptime_critical: int = 180
 
+    # Wireless radio TX retries thresholds (percent)
+    tx_retries_warning: float = 15.0
+    tx_retries_critical: float = 30.0
+
 
 # Default thresholds for production use
 DEFAULT_THRESHOLDS = HealthThresholds()

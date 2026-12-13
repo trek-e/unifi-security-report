@@ -21,8 +21,9 @@ import argparse
 import asyncio
 import signal
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -36,6 +37,7 @@ from unifi_scanner import __version__
 _ws_manager: Optional["WebSocketManager"] = None
 _rest_client: Optional["UnifiClient"] = None
 _rest_client_site: Optional[str] = None
+_reload_requested = threading.Event()
 
 # Exit codes
 EXIT_SUCCESS = 0
@@ -103,17 +105,8 @@ Examples:
 
 
 def handle_sighup(signum: int, frame: Optional[FrameType]) -> None:
-    """Handle SIGHUP signal for configuration reload."""
-    from unifi_scanner.config.loader import reload_config
-    from unifi_scanner.logging import get_logger
-
-    log = get_logger()
-    log.info("received_sighup", action="reloading configuration")
-    try:
-        reload_config()
-        log.info("config_reloaded", status="success")
-    except Exception as e:
-        log.error("config_reload_failed", error=str(e))
+    """Handle SIGHUP signal by flagging configuration reload for the next run."""
+    _reload_requested.set()
 
 
 def print_banner(
@@ -170,6 +163,10 @@ def start_session(config: "UnifiSettings", log: Any) -> Optional["WebSocketManag
     # Import here to avoid circular imports
     from unifi_scanner.api import UnifiClient, WebSocketManager
 
+    if config.api_mode == "integration" or not (config.host and config.username):
+        log.info("legacy_session_skipped", api_mode=config.api_mode)
+        return None
+
     try:
         # Create persistent REST client (not as context manager - stays alive)
         _rest_client = UnifiClient(config)
@@ -188,6 +185,11 @@ def start_session(config: "UnifiSettings", log: Any) -> Optional["WebSocketManag
             error=str(e),
             message="REST session failed, jobs will create their own connections",
         )
+        if _rest_client is not None:
+            try:
+                _rest_client.disconnect()
+            except Exception:
+                pass
         _rest_client = None
         _rest_client_site = None
         return None
@@ -216,13 +218,14 @@ def start_session(config: "UnifiSettings", log: Any) -> Optional["WebSocketManag
             return None
 
         # Create and start WebSocket manager
-        ws_manager = WebSocketManager()
+        ws_manager = WebSocketManager(buffer_size=config.websocket_buffer_size)
         ws_manager.start(
             base_url=_rest_client.base_url,
             site=_rest_client_site,
             cookies=cookies,
             device_type=_rest_client.device_type,
             verify_ssl=config.verify_ssl,
+            cookie_provider=_rest_client.get_session_cookies,
         )
 
         log.info(
@@ -268,27 +271,20 @@ def stop_session(log: Any) -> None:
         _rest_client_site = None
 
 
-def run_report_job() -> None:
+def run_report_job(*, raise_on_error: bool = False) -> bool:
     """Execute one report generation and delivery cycle.
 
-    This function is called by the scheduler on each scheduled run,
-    or once in one-shot mode. It runs the complete pipeline:
-    1. Read state (last successful run timestamp)
-    2. Connect to UniFi API (or reuse persistent session)
-    3. Collect logs (filtered by since_timestamp, with WebSocket events if available)
-    4. Analyze logs
-    5. Collect and analyze IPS events
-    6. Generate report
-    7. Deliver via configured channels
-    8. Update state only after successful delivery
+    Returns:
+        True if report was delivered successfully, False otherwise.
     """
     global _ws_manager, _rest_client, _rest_client_site
 
     from unifi_scanner.analysis import AnalysisEngine
     from unifi_scanner.analysis.ips import IPSAnalyzer, IPSEvent
     from unifi_scanner.analysis.rules import get_default_registry
-    from unifi_scanner.api import UnifiClient
-    from unifi_scanner.config.loader import get_config
+    from unifi_scanner.analysis.v11_posture import V11PostureAnalyzer
+    from unifi_scanner.api import UnifiClient, UnifiIntegrationClient
+    from unifi_scanner.config.loader import get_config, reload_config
     from unifi_scanner.delivery import DeliveryManager, EmailDelivery, FileDelivery
     from unifi_scanner.health import HealthStatus, update_health_status
     from unifi_scanner.logging import get_logger
@@ -299,6 +295,14 @@ def run_report_job() -> None:
     from unifi_scanner.state import StateManager
 
     log = get_logger()
+    if _reload_requested.is_set():
+        _reload_requested.clear()
+        try:
+            reload_config()
+            log.info("config_reloaded", status="success")
+        except Exception as e:
+            log.error("config_reload_failed", error=str(e))
+
     config = get_config()
 
     log.info("job_starting")
@@ -320,91 +324,202 @@ def run_report_job() -> None:
         )
         log.info("first_run", lookback_hours=config.initial_lookback_hours)
 
-    # Determine whether to use persistent client or create a new one
-    # Persistent client is available in scheduled mode after start_session()
-    # One-shot mode (--run-once) won't have a persistent client
-    use_persistent = _rest_client is not None and _rest_client_site is not None
+    use_legacy = config.api_mode != "integration" and bool(config.host and config.username)
+    use_integration = config.api_mode != "legacy" and bool(config.api_key)
+
+    use_persistent = use_legacy and _rest_client is not None and _rest_client_site is not None
     own_client: Optional[UnifiClient] = None
+    client: Optional[UnifiClient] = None
+    site: Optional[str] = config.site
 
     try:
-        if use_persistent:
-            client = _rest_client
-            site = _rest_client_site
-            log.debug("using_persistent_session")
-        else:
-            # Create own client (one-shot mode or session startup failed)
-            own_client = UnifiClient(config)
-            own_client.connect()
-            client = own_client
-            site = client.select_site(config.site)
+        log_entries = []
+        raw_ips_events: List[Dict[str, Any]] = []
+        findings = []
 
-        # Collect logs (filtered by since_timestamp, with WebSocket events if available)
-        collector = LogCollector(
-            client=client,
-            settings=config,
-            site=site,
-            ws_manager=_ws_manager,
-        )
-        log_entries = collector.collect(since_timestamp=since_timestamp)
-        log.info("logs_collected", count=len(log_entries))
+        if use_legacy:
+            if use_persistent:
+                client = _rest_client
+                site = _rest_client_site
+                log.debug("using_persistent_session")
+            else:
+                own_client = UnifiClient(config)
+                own_client.connect()
+                client = own_client
+                site = client.select_site(config.site)
 
-        # Handle empty result (no new events since last run)
-        if not log_entries:
-            log.info(
-                "no_new_events",
-                since=since_timestamp.isoformat(),
-                message="No new events since last report",
+            collector = LogCollector(
+                client=client,
+                settings=config,
+                site=site,
+                ws_manager=_ws_manager,
             )
+            log_entries = collector.collect(since_timestamp=since_timestamp)
+            raw_ips_events = collector.raw_ips_events
+            log.info("logs_collected", count=len(log_entries))
 
-        # Analyze logs with default rules
-        registry = get_default_registry()
-        engine = AnalysisEngine(registry=registry)
-        findings = engine.analyze(log_entries)
-        log.info("analysis_complete", findings_count=len(findings))
+            if not log_entries:
+                log.info(
+                    "no_new_events",
+                    since=since_timestamp.isoformat(),
+                    message="No new events since last report",
+                )
 
-        # Collect and analyze IPS events (reuse events already fetched by LogCollector)
+            registry = get_default_registry()
+            engine = AnalysisEngine(registry=registry)
+            findings = engine.analyze(log_entries)
+            log.info("analysis_complete", findings_count=len(findings))
+
+        # Official UniFi Network Integration API v11.x+ (X-API-Key)
+        major_version: Optional[int] = None
+        v11_devices: List[Dict[str, Any]] = []
+        v11_device_details: Dict[str, Dict[str, Any]] = {}
+        v11_device_stats: Dict[str, Dict[str, Any]] = {}
+
+        if use_integration:
+            try:
+                with UnifiIntegrationClient(config) as int_client:
+                    app_version = int_client.get_application_version()
+                    major_version = int_client.get_major_version()
+                    log.info(
+                        "integration_api_connected",
+                        application_version=app_version,
+                        major_version=major_version,
+                    )
+
+                    v11_site = int_client.select_site(config.site)
+                    v11_site_id = str(v11_site.get("id") or "")
+                    if not site:
+                        site = str(
+                            v11_site.get("internalReference")
+                            or v11_site.get("name")
+                            or v11_site_id
+                        )
+
+                    v11_pending: List[Dict[str, Any]] = []
+                    v11_zones: List[Dict[str, Any]] = []
+                    v11_policies: List[Dict[str, Any]] = []
+
+                    try:
+                        v11_pending = int_client.get_pending_devices()
+                    except Exception as e:
+                        log.warning("v11_pending_devices_failed", error=str(e))
+
+                    if v11_site_id:
+                        try:
+                            v11_devices = int_client.get_devices(v11_site_id)
+                            for dev in v11_devices:
+                                dev_id = dev.get("id")
+                                if not dev_id:
+                                    continue
+                                try:
+                                    v11_device_details[str(dev_id)] = int_client.get_device_details(
+                                        v11_site_id, str(dev_id)
+                                    )
+                                except Exception:
+                                    pass
+                                try:
+                                    v11_device_stats[str(dev_id)] = (
+                                        int_client.get_device_statistics(v11_site_id, str(dev_id))
+                                    )
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            log.warning("v11_devices_failed", error=str(e))
+
+                        try:
+                            v11_zones = int_client.get_firewall_zones(v11_site_id)
+                            v11_policies = int_client.get_firewall_policies(v11_site_id)
+                        except Exception as e:
+                            log.warning("v11_firewall_audit_failed", error=str(e))
+
+                    v11_findings = V11PostureAnalyzer().analyze(
+                        pending_devices=v11_pending,
+                        firewall_zones=v11_zones,
+                        firewall_policies=v11_policies,
+                        devices=v11_devices,
+                    )
+                    findings.extend(v11_findings)
+                    log.info("v11_posture_complete", findings_count=len(v11_findings))
+            except Exception as e:
+                log.warning("integration_api_failed", error=str(e))
+                if not use_legacy and raise_on_error:
+                    raise
+
+        # Collect and analyze IPS events
         ips_analysis = None
         try:
-            raw_ips_events = collector.raw_ips_events
+            if (
+                not raw_ips_events
+                and config.host
+                and config.ssh_enabled
+                and (config.ssh_key_path or config.ssh_password)
+            ):
+                ssh_kwargs: Dict[str, Any] = {
+                    "host": config.host,
+                    "username": config.ssh_username or "root",
+                    "password": (
+                        config.ssh_password
+                        if config.ssh_password is not None
+                        else (None if config.ssh_key_path else config.password)
+                    ),
+                    "key_path": config.ssh_key_path,
+                    "key_passphrase": config.ssh_key_passphrase,
+                    "host_key_fingerprint": config.ssh_host_key_fingerprint,
+                    "timeout": config.ssh_timeout,
+                }
+                ips_events = []
+                ips_source = None
 
-            # If API returns empty, try MongoDB via SSH (UDM Pro workaround)
-            if not raw_ips_events and config.ssh_enabled and config.ssh_key_path:
-                log.debug("ips_api_empty_trying_mongodb")
-                try:
-                    from unifi_scanner.logs.mongo_ips_collector import MongoIPSCollector
+                # UniFi Network 11+ uses PostgreSQL (port 5434); <=10.x uses MongoDB (port 27117).
+                # When major_version is unknown (no Integration API key), try PostgreSQL first then MongoDB.
+                try_postgres = major_version is None or major_version >= 11
+                try_mongo = major_version is None or major_version < 11
 
-                    mongo_collector = MongoIPSCollector(
-                        host=config.host,
-                        username=config.ssh_username or "root",
-                        key_path=config.ssh_key_path,
-                        key_passphrase=config.ssh_key_passphrase,
-                        timeout=config.ssh_timeout,
-                    )
-                    mongo_alerts = mongo_collector.collect(
-                        since_timestamp=since_timestamp,
-                        limit=1000,
-                    )
+                if try_postgres:
+                    try:
+                        from unifi_scanner.logs.postgres_ips_collector import PostgresIPSCollector
 
-                    if mongo_alerts:
-                        # Convert MongoDB alerts to IPSEvent objects
-                        ips_events = [IPSEvent.from_mongodb_alert(a) for a in mongo_alerts]
-                        ips_analyzer = IPSAnalyzer(event_threshold=10)
-                        ips_analysis = ips_analyzer.process_events(ips_events)
-                        log.info(
-                            "ips_analysis_complete",
-                            source="mongodb",
-                            event_count=len(ips_events),
-                            blocked_threats=len(ips_analysis.blocked_threats),
-                            detected_threats=len(ips_analysis.detected_threats),
+                        pg_alerts = PostgresIPSCollector(**ssh_kwargs).collect(
+                            since_timestamp=since_timestamp,
+                            limit=1000,
                         )
-                    else:
-                        log.debug("no_ips_events_mongodb", since=since_timestamp.isoformat())
+                        if pg_alerts:
+                            ips_events = [IPSEvent.from_postgres_alert(a) for a in pg_alerts]
+                            ips_source = "postgresql"
+                        else:
+                            log.debug("no_ips_events_postgres", since=since_timestamp.isoformat())
+                    except Exception as e:
+                        log.warning("ips_postgres_collection_failed", error=str(e))
 
-                except Exception as e:
-                    log.warning("ips_mongodb_collection_failed", error=str(e))
+                if not ips_events and try_mongo:
+                    try:
+                        from unifi_scanner.logs.mongo_ips_collector import MongoIPSCollector
+
+                        mongo_alerts = MongoIPSCollector(**ssh_kwargs).collect(
+                            since_timestamp=since_timestamp,
+                            limit=1000,
+                        )
+                        if mongo_alerts:
+                            ips_events = [IPSEvent.from_mongodb_alert(a) for a in mongo_alerts]
+                            ips_source = "mongodb"
+                        else:
+                            log.debug("no_ips_events_mongodb", since=since_timestamp.isoformat())
+                    except Exception as e:
+                        log.warning("ips_mongodb_collection_failed", error=str(e))
+
+                if ips_events and ips_source:
+                    ips_analyzer = IPSAnalyzer(event_threshold=10)
+                    ips_analysis = ips_analyzer.process_events(ips_events)
+                    log.info(
+                        "ips_analysis_complete",
+                        source=ips_source,
+                        event_count=len(ips_events),
+                        blocked_threats=len(ips_analysis.blocked_threats),
+                        detected_threats=len(ips_analysis.detected_threats),
+                    )
 
             elif raw_ips_events:
-                # Convert API events to IPSEvent objects and analyze
                 ips_events = [IPSEvent.from_api_event(e) for e in raw_ips_events]
                 ips_analyzer = IPSAnalyzer(event_threshold=10)
                 ips_analysis = ips_analyzer.process_events(ips_events)
@@ -419,17 +534,37 @@ def run_report_job() -> None:
                 log.debug("no_ips_events", since=since_timestamp.isoformat())
 
         except Exception as e:
-            # IPS analysis is optional - don't fail the whole report
             log.warning("ips_analysis_failed", error=str(e))
 
-        # Collect and analyze device health
+        # Collect and analyze device health (legacy + v11 telemetry merge)
         health_analysis = None
         try:
             from unifi_scanner.analysis.device_health import DeviceHealthAnalyzer, DeviceStats
 
-            raw_devices = client.get_devices(site=site)
-            if raw_devices:
+            device_stats: List[DeviceStats] = []
+            if client is not None and site:
+                raw_devices = client.get_devices(site=site)
                 device_stats = [DeviceStats.from_api_response(d) for d in raw_devices]
+
+            if v11_devices:
+                by_mac = {d.mac.lower(): d for d in device_stats if d.mac}
+                for v11_dev in v11_devices:
+                    dev_id = str(v11_dev.get("id") or "")
+                    mac_key = str(v11_dev.get("macAddress") or "").lower()
+                    details = v11_device_details.get(dev_id)
+                    stats = v11_device_stats.get(dev_id)
+                    if mac_key and mac_key in by_mac:
+                        by_mac[mac_key].merge_integration_data(
+                            v11_dev, details=details, stats=stats
+                        )
+                    else:
+                        device_stats.append(
+                            DeviceStats.from_integration_api(
+                                v11_dev, details=details, stats=stats
+                            )
+                        )
+
+            if device_stats:
                 health_analyzer = DeviceHealthAnalyzer()
                 health_analysis = health_analyzer.analyze_devices(device_stats)
                 log.info(
@@ -441,30 +576,29 @@ def run_report_job() -> None:
             else:
                 log.debug("no_devices_found", site=site)
         except Exception as e:
-            # Health analysis is optional - don't fail the whole report
             log.warning("health_analysis_failed", error=str(e))
 
         # Build report
         now = datetime.now(timezone.utc)
         report = Report(
-            period_start=since_timestamp,  # Use actual cutoff timestamp
+            generated_at=now,
+            period_start=since_timestamp,
             period_end=now,
-            site_name=site,
-            controller_type=client.device_type or DeviceType.UNKNOWN,
+            site_name=site or "default",
+            controller_type=(client.device_type if client and client.device_type else DeviceType.UNKNOWN),
             findings=findings,
             log_entry_count=len(log_entries),
         )
 
-        # Generate report content in a single asyncio.run() call
-        # Integrations (e.g. Cloudflare WAF) run once and results are
-        # shared between both HTML and text generation.
+        display_tz = config.effective_timezone
+
         async def _generate_reports() -> tuple[str, str]:
             from unifi_scanner.integrations import IntegrationRunner
             runner = IntegrationRunner(config)
             integrations = await runner.run_all()
 
             generator = ReportGenerator(
-                display_timezone=config.schedule_timezone,
+                display_timezone=display_tz,
             )
             html = await generator.generate_html(
                 report, ips_analysis=ips_analysis,
@@ -488,7 +622,7 @@ def run_report_job() -> None:
                 smtp_password=config.smtp_password,
                 use_tls=config.smtp_use_tls,
                 from_addr=config.email_from,
-                timezone=config.schedule_timezone,
+                timezone=display_tz,
             )
 
         file_delivery = None
@@ -497,7 +631,7 @@ def run_report_job() -> None:
                 output_dir=config.file_output_dir,
                 file_format=config.file_format,
                 retention_days=config.file_retention_days,
-                timezone=config.schedule_timezone,
+                timezone=display_tz,
             )
 
         # Deliver
@@ -516,7 +650,6 @@ def run_report_job() -> None:
         )
 
         if success:
-            # Update state only after successful delivery
             state_manager.write_last_run(
                 timestamp=report.generated_at,
                 report_count=len(findings),
@@ -527,15 +660,19 @@ def run_report_job() -> None:
                 state_updated=report.generated_at.isoformat(),
             )
             update_health_status(HealthStatus.HEALTHY, {"last_run": "success"})
-        else:
-            log.warning("job_complete", status="delivery_failed")
-            update_health_status(HealthStatus.UNHEALTHY, {"last_run": "delivery_failed"})
+            return True
+
+        log.warning("job_complete", status="delivery_failed")
+        update_health_status(HealthStatus.UNHEALTHY, {"last_run": "delivery_failed"})
+        return False
 
     except Exception as e:
         log.error("job_failed", error=str(e))
         update_health_status(HealthStatus.UNHEALTHY, {"last_run": str(e)})
+        if raise_on_error:
+            raise
+        return False
     finally:
-        # Clean up own client if we created one (one-shot mode)
         if own_client is not None:
             own_client.disconnect()
 
@@ -549,7 +686,7 @@ def main() -> int:
     args = parse_args()
 
     # Import here to avoid circular imports and allow --help without dependencies
-    from unifi_scanner.api import UnifiClient
+    from unifi_scanner.api import UnifiClient, UnifiIntegrationClient
     from unifi_scanner.api.exceptions import AuthenticationError, ConnectionError
     from unifi_scanner.config.loader import ConfigurationError, load_config
     from unifi_scanner.health import HealthStatus, clear_health_status, update_health_status
@@ -575,13 +712,24 @@ def main() -> int:
     if args.test:
         update_health_status(HealthStatus.STARTING)
         try:
-            with UnifiClient(config) as client:
-                site = client.select_site(config.site)
-                print_banner(config, client)
-                print(f"Site: {site}")
-                print("Configuration and connection: OK")
-                update_health_status(HealthStatus.HEALTHY, {"site": site})
-                return EXIT_SUCCESS
+            if config.api_mode != "integration" and config.host and config.username:
+                with UnifiClient(config) as client:
+                    site = client.select_site(config.site)
+                    print_banner(config, client)
+                    print(f"Site: {site}")
+            else:
+                print_banner(config)
+
+            if config.api_mode != "legacy" and config.api_key:
+                with UnifiIntegrationClient(config) as int_client:
+                    app_ver = int_client.get_application_version()
+                    v11_site = int_client.select_site(config.site)
+                    print(f"Integration API v1: OK (UniFi Network {app_ver or 'unknown'})")
+                    print(f"Integration Site:   {v11_site.get('name') or v11_site.get('id')}")
+
+            print("Configuration and connection: OK")
+            update_health_status(HealthStatus.HEALTHY, {"status": "test_ok"})
+            return EXIT_SUCCESS
         except ConnectionError as e:
             log.error("connection_failed", error=str(e))
             print(f"\nConnection error: {e}", file=sys.stderr)
@@ -606,9 +754,19 @@ def main() -> int:
         log.info("run_once_mode", message="Running single report cycle")
         update_health_status(HealthStatus.STARTING)
         try:
-            run_report_job()
+            succeeded = run_report_job(raise_on_error=True)
             clear_health_status()
-            return EXIT_SUCCESS
+            return EXIT_SUCCESS if succeeded else EXIT_CONFIG_ERROR
+        except ConnectionError as e:
+            log.error("run_once_connection_failed", error=str(e))
+            print(f"\nConnection error: {e}", file=sys.stderr)
+            clear_health_status()
+            return EXIT_CONNECTION_ERROR
+        except AuthenticationError as e:
+            log.error("run_once_auth_failed", error=str(e))
+            print(f"\nAuthentication error: {e}", file=sys.stderr)
+            clear_health_status()
+            return EXIT_AUTH_ERROR
         except Exception as e:
             log.error("run_once_failed", error=str(e))
             print(f"\nReport generation failed: {e}", file=sys.stderr)
@@ -626,16 +784,23 @@ def main() -> int:
         signal.signal(signal.SIGHUP, handle_sighup)
 
     # Start persistent REST session and WebSocket manager (if enabled)
-    # This authenticates once and shares the session across scheduled runs
     _ws_manager = start_session(config, log)
 
-    # Mark service as healthy now that session is established
-    # This happens before the scheduler starts, so Docker healthcheck passes
-    # while waiting for the first scheduled run
-    update_health_status(HealthStatus.HEALTHY, {"status": "waiting_for_schedule"})
+    # Mark healthy only if session established or integration-only mode is configured
+    if _rest_client is not None or (config.api_mode == "integration" and config.api_key):
+        update_health_status(HealthStatus.HEALTHY, {"status": "waiting_for_schedule"})
+    else:
+        update_health_status(HealthStatus.UNHEALTHY, {"status": "session_failed"})
 
     # Initialize scheduler
     runner = ScheduledRunner(timezone=config.schedule_timezone)
+
+    def handle_sigterm(signum: int, frame: Optional[FrameType]) -> None:
+        log.info("shutdown", reason="sigterm")
+        runner.shutdown()
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handle_sigterm)
 
     log.info(
         "service_starting",
@@ -659,10 +824,11 @@ def main() -> int:
     except KeyboardInterrupt:
         log.info("shutdown", reason="keyboard interrupt")
         print("\nShutdown requested, exiting...")
+        return EXIT_SUCCESS
+    finally:
         stop_session(log)
         runner.shutdown()
         clear_health_status()
-        return EXIT_SUCCESS
 
 
 if __name__ == "__main__":

@@ -141,39 +141,53 @@ class WebSocketEventBuffer:
             return len(self._buffer)
 
 
-def parse_unifi_event(raw_message: str) -> BufferedEvent | None:
-    """Parse a UniFi WebSocket event message.
+def parse_unifi_events(raw_message: str) -> list[BufferedEvent]:
+    """Parse a UniFi WebSocket event message into zero or more WiFi BufferedEvents.
 
-    UniFi WebSocket messages are JSON with structure:
-    {"meta": {"message": "event_type", ...}, "data": [{...}]}
-
-    Only WiFi-related events are returned; other events return None.
-
-    Args:
-        raw_message: Raw JSON string from WebSocket.
-
-    Returns:
-        BufferedEvent if this is a WiFi event, None otherwise.
+    Handles both single-item and batched `data` arrays as well as `meta.message == "events"`.
     """
     try:
         message = json.loads(raw_message)
-    except json.JSONDecodeError:
-        logger.warning("websocket_invalid_json", message=raw_message[:100])
-        return None
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("websocket_invalid_json", message=str(raw_message)[:100])
+        return []
 
-    meta = message.get("meta", {})
+    if not isinstance(message, dict):
+        return []
+
+    meta = message.get("meta")
+    if not isinstance(meta, dict):
+        meta = {}
+
     event_type = meta.get("message", "unknown")
-    data_list = message.get("data", [])
+    data_list = message.get("data")
+    if not isinstance(data_list, list):
+        data_list = []
 
-    # Filter for WiFi events only
-    if event_type not in WIFI_EVENT_TYPES:
-        return None
+    now = datetime.now(timezone.utc)
+    results: list[BufferedEvent] = []
 
-    return BufferedEvent(
-        timestamp=datetime.now(timezone.utc),
-        event_type=event_type,
-        data=data_list[0] if data_list else {},
-    )
+    if event_type in WIFI_EVENT_TYPES:
+        if not data_list:
+            results.append(BufferedEvent(timestamp=now, event_type=event_type, data={}))
+        else:
+            for item in data_list:
+                if isinstance(item, dict):
+                    results.append(BufferedEvent(timestamp=now, event_type=event_type, data=item))
+    elif event_type == "events":
+        for item in data_list:
+            if isinstance(item, dict):
+                key = item.get("key")
+                if key in WIFI_EVENT_TYPES:
+                    results.append(BufferedEvent(timestamp=now, event_type=key, data=item))
+
+    return results
+
+
+def parse_unifi_event(raw_message: str) -> BufferedEvent | None:
+    """Parse a UniFi WebSocket event message (first WiFi event if present)."""
+    events = parse_unifi_events(raw_message)
+    return events[0] if events else None
 
 
 class UnifiWebSocketClient:
@@ -208,7 +222,8 @@ class UnifiWebSocketClient:
         site: str,
         cookies: dict[str, str],
         device_type: DeviceType,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
+        cookie_provider: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         """Initialize the WebSocket client.
 
@@ -217,15 +232,18 @@ class UnifiWebSocketClient:
             site: Site name to connect to.
             cookies: Authentication cookies from REST session.
             device_type: Type of UniFi controller.
-            verify_ssl: Whether to verify SSL certificates (default: False).
+            verify_ssl: Whether to verify SSL certificates (default: True).
+            cookie_provider: Optional callable returning fresh session cookies on reconnect.
         """
         self._base_url = base_url
         self._site = site
         self._cookies = cookies
         self._device_type = device_type
         self._verify_ssl = verify_ssl
+        self._cookie_provider = cookie_provider
         self._ws: ClientConnection | None = None
         self._running = False
+        self._stop_requested = False
 
     @property
     def endpoint(self) -> str:
@@ -255,7 +273,14 @@ class UnifiWebSocketClient:
         return ctx
 
     def _get_cookie_header(self) -> str:
-        """Format cookies as HTTP header value."""
+        """Format cookies as HTTP header value, refreshing from provider if set."""
+        if self._cookie_provider is not None:
+            try:
+                fresh = self._cookie_provider()
+                if fresh:
+                    self._cookies = fresh
+            except Exception as e:
+                logger.debug("websocket_cookie_refresh_failed", error=str(e))
         return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
 
     async def connect(self) -> bool:
@@ -268,8 +293,11 @@ class UnifiWebSocketClient:
 
         import websockets
 
+        if self._stop_requested:
+            return False
+
         try:
-            self._ws = await asyncio.wait_for(
+            ws = await asyncio.wait_for(
                 websockets.connect(
                     self.endpoint,
                     additional_headers={"Cookie": self._get_cookie_header()},
@@ -277,6 +305,11 @@ class UnifiWebSocketClient:
                 ),
                 timeout=10.0,
             )
+            if self._stop_requested:
+                with contextlib.suppress(Exception):
+                    await ws.close()
+                return False
+            self._ws = ws
             self._running = True
             logger.info(
                 "websocket_connected",
@@ -323,7 +356,8 @@ class UnifiWebSocketClient:
 
         import websockets
 
-        while self._running:
+        self._running = not self._stop_requested
+        while self._running and not self._stop_requested:
             if (self._ws is None or self._ws.state.name != "OPEN") and not await self.connect():
                 # Connection failed, back off and retry
                 await asyncio.sleep(5.0)
@@ -332,11 +366,10 @@ class UnifiWebSocketClient:
             try:
                 assert self._ws is not None
                 async for message in self._ws:
-                    if not self._running:
+                    if not self._running or self._stop_requested:
                         break
 
-                    event = parse_unifi_event(message)
-                    if event:
+                    for event in parse_unifi_events(message):
                         # Support both sync and async callbacks
                         result = on_event(event)
                         if inspect.isawaitable(result):
@@ -354,7 +387,10 @@ class UnifiWebSocketClient:
 
             except Exception as e:
                 logger.error("websocket_error", error=str(e), error_type=type(e).__name__)
-                self._ws = None
+                if self._ws is not None:
+                    with contextlib.suppress(Exception):
+                        await self._ws.close()
+                    self._ws = None
                 await asyncio.sleep(5.0)
 
     async def stop(self) -> None:
@@ -362,6 +398,7 @@ class UnifiWebSocketClient:
 
         Closes the connection and stops the listen loop.
         """
+        self._stop_requested = True
         self._running = False
         if self._ws:
             with contextlib.suppress(Exception):
@@ -371,7 +408,8 @@ class UnifiWebSocketClient:
 
     def is_connected(self) -> bool:
         """Check if WebSocket is currently connected."""
-        return self._ws is not None and self._ws.state.name == "OPEN"
+        ws = self._ws
+        return ws is not None and ws.state.name == "OPEN"
 
     async def __aenter__(self) -> UnifiWebSocketClient:
         """Async context manager entry."""

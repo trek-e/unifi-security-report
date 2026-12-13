@@ -1,10 +1,10 @@
 """Scheduled runner using APScheduler."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 import structlog
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -72,7 +72,10 @@ class ScheduledRunner:
         """
         # IMPORTANT: Always pass timezone explicitly to from_crontab()
         # It does NOT inherit from scheduler timezone
-        trigger = CronTrigger.from_crontab(cron_expr, timezone=self.timezone)
+        try:
+            trigger = CronTrigger.from_crontab(cron_expr, timezone=self.timezone)
+        except ValueError as e:
+            raise SchedulerError(f"Invalid cron expression '{cron_expr}': {e}") from e
         scheduler.add_job(func, trigger, id="report_job")
         log.info(
             "job_scheduled",
@@ -130,8 +133,8 @@ class ScheduledRunner:
         log.info("one_shot_mode", message="Running once and exiting")
         scheduler = self._create_scheduler()
 
-        # Schedule for 1 second from now
-        run_time = datetime.now() + timedelta(seconds=1)
+        # Schedule for 1 second from now (timezone-aware UTC to avoid naive-tz mismatch)
+        run_time = datetime.now(timezone.utc) + timedelta(seconds=1)
         scheduler.add_job(
             func,
             "date",
@@ -139,12 +142,27 @@ class ScheduledRunner:
             id="oneshot_job",
         )
 
-        # Shutdown after job completes
+        job_error: Optional[BaseException] = None
+
+        # Shutdown after job completes, errors, or misfires
         def shutdown_after_job(event: Any) -> None:
+            nonlocal job_error
+            if getattr(event, "exception", None) is not None:
+                job_error = event.exception
+                log.error(
+                    "oneshot_job_failed",
+                    error=str(job_error),
+                    traceback=getattr(event, "traceback", None),
+                )
             scheduler.shutdown(wait=False)
 
-        scheduler.add_listener(shutdown_after_job, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
+        scheduler.add_listener(
+            shutdown_after_job,
+            EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED,
+        )
         scheduler.start()
+        if job_error is not None:
+            raise job_error
 
     def run(
         self,
@@ -183,7 +201,11 @@ class ScheduledRunner:
 
         # Add error listener for logging
         def on_job_error(event: Any) -> None:
-            log.error("job_failed", error=str(event.exception))
+            log.error(
+                "job_failed",
+                error=str(event.exception),
+                traceback=getattr(event, "traceback", None),
+            )
 
         self._scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)
 

@@ -131,6 +131,15 @@ class CloudflareIntegration:
                 tunnels=len(data.tunnel_statuses),
             )
 
+            # If every section failed with zero data collected, raise so circuit breaker tracks outage
+            if (
+                data.errors
+                and not data.has_waf_events
+                and not data.has_dns_analytics
+                and not data.has_tunnel_statuses
+            ):
+                raise RuntimeError(f"Cloudflare API unavailable: {'; '.join(data.errors[:3])}")
+
             # Convert CloudflareData to dict for IntegrationResult.data
             return IntegrationResult(
                 name=self.name,

@@ -29,10 +29,29 @@ host: "192.168.1.1"
 # Can be overridden with UNIFI_USERNAME environment variable
 username: "admin"
 
-# UniFi admin password (required unless using _FILE pattern)
+# UniFi admin password (required unless using _FILE pattern or Integration API key)
 # Can be overridden with UNIFI_PASSWORD environment variable
 # For Docker, prefer UNIFI_PASSWORD_FILE=/run/secrets/unifi_password
 password: "your-password-here"
+
+# =============================================================================
+# UniFi Network Integration API v11.x+ Settings (Optional / Hybrid)
+# =============================================================================
+
+# Official Integration API Key (X-API-Key) from Settings -> API Keys (unifi.ui.com)
+# or Local Integrations. Enables UniFi Network v11.x telemetry, pending device
+# detection, and zone-based firewall auditing (including reportFlowEnabled).
+# Can be overridden with UNIFI_API_KEY or UNIFI_API_KEY_FILE
+# api_key: "your-api-key-here"
+
+# UniFi Cloud Connector Console ID (optional)
+# When set with api_key, connects via https://api.ui.com/v1/connector/consoles/{consoleId}/...
+# Can be overridden with UNIFI_CONSOLE_ID environment variable
+# console_id: "your-console-id"
+
+# API mode: auto (hybrid when api_key is set), legacy (cookie/CSRF), or integration (official v1 only)
+# Can be overridden with UNIFI_API_MODE environment variable
+# api_mode: "auto"
 
 # =============================================================================
 # Connection Settings

@@ -1,0 +1,46 @@
+{% if integrations and integrations.sections %}
+{% set cf_section = integrations.get_section('cloudflare') %}
+{% if cf_section and cf_section.success and cf_section.data %}
+{% set cloudflare = cf_section.data %}
+{% set cf_has_tunnels = cloudflare.has_tunnel_statuses | default(cloudflare.has_tunnels | default(false)) %}
+{% set cf_tunnels = cloudflare.tunnel_statuses | default(cloudflare.tunnels | default([])) %}
+{% set cf_errors = cloudflare.errors | default(cloudflare.collection_errors | default([])) %}
+{% if cloudflare.has_waf_events or cloudflare.has_dns_analytics or cf_has_tunnels %}
+
+============================================================
+CLOUDFLARE SECURITY
+============================================================
+{% if cloudflare.has_waf_events %}
+WAF Blocks: {{ cloudflare.waf_events | length }} event(s)
+{% set top_ips = cloudflare.top_blocked_ips[:5] if cloudflare.top_blocked_ips is defined else cloudflare.get_top_blocked_ips(5) %}
+{% if top_ips %}
+Top Blocked IPs:
+{% for ip, count in top_ips %}
+  - {{ ip }}: {{ count }} block(s)
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if cloudflare.has_dns_analytics %}
+DNS Queries: {{ (cloudflare.total_dns_queries if cloudflare.total_dns_queries is number else cloudflare.total_dns_queries()) | default(0) }}
+{% for dns in cloudflare.dns_analytics %}
+  - {{ dns.zone_name }}: {{ dns.total_queries }} total (NOERROR={{ dns.noerror_count }}, NXDOMAIN={{ dns.nxdomain_count }}, SERVFAIL={{ dns.servfail_count }})
+{% endfor %}
+{% endif %}
+{% if cf_has_tunnels %}
+Tunnel Status:
+{% for tunnel in cf_tunnels %}
+  - {{ tunnel.tunnel_name }}: {{ tunnel.status | upper }} ({{ tunnel.connections_count }} connections)
+{% endfor %}
+{% endif %}
+{% if cf_errors %}
+Note: Some Cloudflare data may be incomplete: {{ cf_errors[:2] | join(', ') }}
+{% endif %}
+{% endif %}
+{% elif cf_section and not cf_section.success %}
+
+============================================================
+CLOUDFLARE SECURITY
+============================================================
+[WARNING] Cloudflare Data Unavailable: {{ cf_section.error_message }}
+{% endif %}
+{% endif %}

@@ -22,8 +22,8 @@ class TestWirelessRulesStructure:
     """Tests for wireless rules structure and count."""
 
     def test_wireless_rules_exist(self):
-        """Verify WIRELESS_RULES has 4 rules."""
-        assert len(WIRELESS_RULES) == 4
+        """Verify WIRELESS_RULES has 5 rules."""
+        assert len(WIRELESS_RULES) == 5
 
     def test_all_rules_have_wireless_category(self):
         """All wireless rules must have WIRELESS category."""
@@ -211,32 +211,23 @@ class TestRegistryIntegration:
         assert rule.name == "ap_channel_change"
 
     def test_registry_finds_dfs_rule_with_pattern(self):
-        """Registry finds rules for interference events.
-
-        Note: EVT_AP_Interference is also handled by the performance category's
-        ap_interference rule (without pattern). Since performance rules are
-        registered before wireless rules, the performance rule matches first.
-        The DFS radar rule with pattern matching is designed for future use when
-        dedicated EVT_AP_RADAR_DETECTED events are received with radar messages.
-        """
+        """Registry prioritizes pattern-specific DFS radar rule over catch-all rules."""
         registry = get_default_registry()
 
-        # EVT_AP_Interference matches performance rule first (no pattern required)
+        # EVT_AP_Interference with radar message matches pattern-specific DFS rule
         rule = registry.find_matching_rule("EVT_AP_Interference", "Radar detected")
         assert rule is not None
-        # Performance rule matches first since it has no pattern constraint
-        assert rule.name == "ap_interference"
+        assert rule.name == "dfs_radar_detected"
 
-        # Without radar message - still matches performance rule
+        # Without radar message - falls back to catch-all performance rule
         rule = registry.find_matching_rule("EVT_AP_Interference", "Just interference")
         assert rule is not None
         assert rule.name == "ap_interference"
 
-        # For dedicated radar event type that's only in wireless rules
-        # Note: EVT_AP_RADAR_DETECTED is in both performance and wireless,
-        # performance matches first
+        # Dedicated radar event type matches DFS radar rule
         rule = registry.find_matching_rule("EVT_AP_RADAR_DETECTED", "Radar detected")
         assert rule is not None
+        assert rule.name == "dfs_radar_detected"
 
 
 class TestEngineIntegration:
@@ -284,13 +275,7 @@ class TestEngineIntegration:
         assert finding.remediation is not None  # MEDIUM severity
 
     def test_engine_processes_dfs_radar_event(self, engine):
-        """Engine creates finding from interference event.
-
-        Note: EVT_AP_Interference matches the performance rule first since
-        it's registered before wireless rules. The DFS wireless rule with
-        pattern matching serves as a specialized rule for when only wireless
-        rules are used or when rule ordering changes.
-        """
+        """Engine routes radar interference events to the DFS radar wireless rule."""
         entry = LogEntry(
             timestamp=datetime.now(timezone.utc),
             source=LogSource.API,
@@ -302,10 +287,9 @@ class TestEngineIntegration:
         finding = engine.analyze_entry(entry)
 
         assert finding is not None
-        # Performance rule matches first (no pattern constraint)
-        assert finding.category == Category.PERFORMANCE
+        assert finding.category == Category.WIRELESS
         assert finding.severity == Severity.MEDIUM
-        assert "[Performance]" in finding.title
+        assert "[Wireless]" in finding.title
 
 
 class TestRssiToQuality:

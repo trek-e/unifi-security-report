@@ -24,13 +24,15 @@ Example usage:
     clear_health_status()
 """
 
-import json
 from datetime import datetime, timezone
 from enum import Enum
+import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any, Dict, Optional
 
-HEALTH_FILE = Path("/tmp/unifi-scanner-health")
+HEALTH_FILE = Path(os.environ.get("UNIFI_HEALTH_FILE", "/tmp/unifi-scanner-health"))
 
 
 class HealthStatus(Enum):
@@ -74,7 +76,18 @@ def update_health_status(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "details": details or {},
     }
-    HEALTH_FILE.write_text(json.dumps(health_data))
+    HEALTH_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temp_fd, temp_path = tempfile.mkstemp(
+        dir=HEALTH_FILE.parent,
+        prefix=".tmp-health-",
+    )
+    try:
+        with open(temp_fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(health_data))
+        os.replace(temp_path, HEALTH_FILE)
+    except Exception:
+        Path(temp_path).unlink(missing_ok=True)
+        raise
 
 
 def get_health_status() -> Optional[Dict[str, Any]]:
@@ -106,4 +119,7 @@ def clear_health_status() -> None:
         >>> # On service shutdown
         >>> clear_health_status()
     """
-    HEALTH_FILE.unlink(missing_ok=True)
+    try:
+        HEALTH_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass

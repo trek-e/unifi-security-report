@@ -36,3 +36,4 @@ class DeviceType(str, Enum):
 
     UDM_PRO = "udm_pro"
     SELF_HOSTED = "self_hosted"
+    UNKNOWN = "unknown"

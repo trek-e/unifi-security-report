@@ -1,11 +1,11 @@
 """State management with atomic writes for crash-safe persistence."""
 
-import json
-import shutil
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Optional
 
 import structlog
@@ -57,8 +57,7 @@ class StateManager:
             content = self.state_file.read_text(encoding="utf-8")
             data = json.loads(content)
 
-            # Validate required field exists
-            if "last_successful_run" not in data:
+            if not isinstance(data, dict) or "last_successful_run" not in data:
                 log.warning(
                     "state_file_missing_field",
                     path=str(self.state_file),
@@ -68,6 +67,13 @@ class StateManager:
 
             # Parse timestamp
             timestamp_str = data["last_successful_run"]
+            if not isinstance(timestamp_str, str):
+                log.warning(
+                    "state_timestamp_invalid",
+                    path=str(self.state_file),
+                    reason="timestamp is not a string",
+                )
+                return None
             timestamp = datetime.fromisoformat(timestamp_str)
 
             # Ensure timezone-aware UTC
@@ -95,7 +101,7 @@ class StateManager:
                 error=str(e),
             )
             return None
-        except ValueError as e:
+        except (ValueError, TypeError, OSError) as e:
             log.warning(
                 "state_timestamp_invalid",
                 path=str(self.state_file),
@@ -115,22 +121,29 @@ class StateManager:
         Raises:
             PermissionError: If writing to state directory is not allowed
         """
+        # Normalize to timezone-aware UTC before persisting
+        utc_timestamp = (
+            timestamp.replace(tzinfo=timezone.utc)
+            if timestamp.tzinfo is None
+            else timestamp.astimezone(timezone.utc)
+        )
+
         # Ensure state directory exists
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         # Build state object
         state = RunState(
-            last_successful_run=timestamp,
+            last_successful_run=utc_timestamp,
             last_report_count=report_count,
         )
 
         # Serialize to JSON
         state_dict = asdict(state)
         # Convert datetime to ISO 8601 string
-        state_dict["last_successful_run"] = timestamp.isoformat()
+        state_dict["last_successful_run"] = utc_timestamp.isoformat()
         content = json.dumps(state_dict, indent=2) + "\n"
 
-        # Atomic write: temp file in same directory, then rename
+        # Atomic write: temp file in same directory, fsync, then os.replace
         temp_fd, temp_path = tempfile.mkstemp(
             dir=self.state_dir,
             prefix=".tmp-state-",
@@ -139,12 +152,13 @@ class StateManager:
         try:
             with open(temp_fd, "w", encoding="utf-8") as f:
                 f.write(content)
-            # Atomic rename (same filesystem)
-            shutil.move(temp_path, self.state_file)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.state_file)
             log.info(
                 "state_saved",
                 path=str(self.state_file),
-                last_run=timestamp.isoformat(),
+                last_run=utc_timestamp.isoformat(),
                 report_count=report_count,
             )
         except PermissionError:

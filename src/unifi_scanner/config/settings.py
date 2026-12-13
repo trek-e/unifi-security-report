@@ -64,18 +64,32 @@ class UnifiSettings(BaseSettings):
         extra="ignore",
     )
 
-    # Required settings
+    # Required settings (or API key for v11.x Integration API)
     host: str = Field(
-        ...,
+        default="",
         description="UniFi Controller hostname or IP address",
     )
     username: str = Field(
-        ...,
+        default="",
         description="UniFi admin username (must be local account, not cloud SSO)",
     )
     password: str = Field(
         default="",
         description="UniFi admin password",
+    )
+
+    # UniFi Network Integration API v11.x+ settings (X-API-Key)
+    api_key: Optional[str] = Field(
+        default=None,
+        description="UniFi Network Integration API key (X-API-Key) for v11.x+ local or Cloud Connector access",
+    )
+    console_id: Optional[str] = Field(
+        default=None,
+        description="UniFi Cloud Connector console ID (when set with api_key, connects via api.ui.com)",
+    )
+    api_mode: Literal["auto", "legacy", "integration"] = Field(
+        default="auto",
+        description="API mode: auto (hybrid when api_key set), legacy (cookie/CSRF only), or integration (official v1 API only)",
     )
 
     # Optional connection settings
@@ -147,6 +161,10 @@ class UnifiSettings(BaseSettings):
     ssh_key_passphrase: Optional[str] = Field(
         default=None,
         description="Passphrase for SSH private key (if encrypted)",
+    )
+    ssh_host_key_fingerprint: Optional[str] = Field(
+        default=None,
+        description="Expected SSH host key fingerprint (SHA256:... or MD5 hex) for strict verification",
     )
 
     # Email delivery settings
@@ -310,18 +328,44 @@ class UnifiSettings(BaseSettings):
     @field_validator("host")
     @classmethod
     def validate_host(cls, v: str) -> str:
-        """Validate host is not empty."""
-        if not v or not v.strip():
-            raise ValueError("Host cannot be empty")
-        return v.strip()
+        """Normalize host whitespace."""
+        return v.strip() if v else ""
 
     @field_validator("username")
     @classmethod
     def validate_username(cls, v: str) -> str:
-        """Validate username is not empty."""
-        if not v or not v.strip():
-            raise ValueError("Username cannot be empty")
-        return v.strip()
+        """Normalize username whitespace."""
+        return v.strip() if v else ""
+
+    @model_validator(mode="after")
+    def validate_auth_config(self) -> "UnifiSettings":
+        """Validate authentication and target host/console settings."""
+        has_api_key = bool(self.api_key and self.api_key.strip())
+        has_host = bool(self.host and self.host.strip())
+        has_console = bool(self.console_id and self.console_id.strip())
+        has_username = bool(self.username and self.username.strip())
+
+        if self.api_mode == "integration":
+            if not has_api_key:
+                raise ValueError("api_key is required when api_mode is 'integration'")
+            if not (has_host or has_console):
+                raise ValueError("host or console_id is required when api_mode is 'integration'")
+        elif self.api_mode == "legacy":
+            if not has_host:
+                raise ValueError("Host cannot be empty")
+            if not has_username:
+                raise ValueError("Username cannot be empty")
+        else:  # auto
+            if has_api_key:
+                if not (has_host or has_console):
+                    raise ValueError("host or console_id is required when api_key is set")
+            else:
+                if not has_host:
+                    raise ValueError("Host cannot be empty")
+                if not has_username:
+                    raise ValueError("Username cannot be empty")
+
+        return self
 
     @field_validator("schedule_preset")
     @classmethod
@@ -366,6 +410,13 @@ class UnifiSettings(BaseSettings):
             raise ValueError("file_output_dir is required when file_enabled is True")
         return self
 
+    @property
+    def effective_timezone(self) -> str:
+        """Resolve effective display timezone (UNIFI_TIMEZONE overrides default UTC)."""
+        if self.timezone and self.timezone != "UTC":
+            return self.timezone
+        return self.schedule_timezone
+
     def get_email_recipients(self) -> List[str]:
         """Parse email_recipients string into a list of addresses.
 
@@ -375,3 +426,11 @@ class UnifiSettings(BaseSettings):
         if not self.email_recipients:
             return []
         return [addr.strip() for addr in self.email_recipients.split(",") if addr.strip()]
+
+    def __repr__(self) -> str:
+        """Return safe representation with secret values redacted."""
+        return (
+            f"UnifiSettings(host={self.host!r}, username={self.username!r}, "
+            f"api_mode={self.api_mode!r}, console_id={self.console_id!r}, "
+            f"site={self.site!r}, has_api_key={bool(self.api_key)})"
+        )

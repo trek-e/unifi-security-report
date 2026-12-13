@@ -57,6 +57,7 @@ class DeliveryManager:
         """
         email_success = False
         file_success = False
+        target_file_delivery = self.file_delivery
 
         # Attempt email delivery
         if self.email_delivery and email_recipients:
@@ -75,13 +76,14 @@ class DeliveryManager:
                 log.info("email_delivery_success", recipients_count=len(email_recipients))
             except EmailDeliveryError as e:
                 log.error("email_delivery_failed", error=str(e))
-                # Activate fallback if file delivery not configured
-                if not self.file_delivery:
+                # Activate fallback if file delivery not configured (without mutating self.file_delivery)
+                if not target_file_delivery:
                     log.warning("activating_file_fallback", reason="email_failed")
-                    self.file_delivery = FileDelivery(
+                    target_file_delivery = FileDelivery(
                         output_dir=self.fallback_dir,
                         file_format="both",
                         retention_days=30,
+                        timezone=self.email_delivery.timezone,
                     )
         else:
             # Log why email was skipped
@@ -91,9 +93,9 @@ class DeliveryManager:
                 log.debug("email_delivery_skipped", reason="no_recipients")
 
         # File delivery (explicit or fallback)
-        if self.file_delivery:
+        if target_file_delivery:
             try:
-                paths = self.file_delivery.save(
+                paths = target_file_delivery.save(
                     report=report,
                     html_content=html_content,
                     text_content=text_content,

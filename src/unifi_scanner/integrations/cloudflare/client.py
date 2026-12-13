@@ -7,6 +7,7 @@ Uses:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -24,6 +25,7 @@ from .models import (
 logger = structlog.get_logger(__name__)
 
 GRAPHQL_ENDPOINT = "https://api.cloudflare.com/client/v4/graphql"
+_ACCOUNT_ID_RE = re.compile(r"^[a-fA-F0-9]+$")
 
 
 class CloudflareClient:
@@ -50,13 +52,13 @@ class CloudflareClient:
         self.account_id = account_id
         self.timeout = timeout
         self._zones: Optional[list[dict[str, Any]]] = None
-        self._http_client: Optional[httpx.Client] = None
+        self._http_client: Optional[httpx.AsyncClient] = None
 
     @property
-    def http_client(self) -> httpx.Client:
-        """Lazy-initialize HTTP client."""
+    def http_client(self) -> httpx.AsyncClient:
+        """Lazy-initialize async HTTP client."""
         if self._http_client is None:
-            self._http_client = httpx.Client(
+            self._http_client = httpx.AsyncClient(
                 timeout=self.timeout,
                 headers={
                     "Authorization": f"Bearer {self.api_token}",
@@ -65,10 +67,15 @@ class CloudflareClient:
             )
         return self._http_client
 
-    def close(self) -> None:
-        """Close HTTP client and release resources."""
+    async def aclose(self) -> None:
+        """Close async HTTP client and release resources."""
         if self._http_client is not None:
-            self._http_client.close()
+            await self._http_client.aclose()
+            self._http_client = None
+
+    def close(self) -> None:
+        """Close HTTP client reference synchronously if no loop is running."""
+        if self._http_client is not None:
             self._http_client = None
 
     def __enter__(self) -> "CloudflareClient":
@@ -96,40 +103,47 @@ class CloudflareClient:
         dns_analytics: list[DNSAnalytics] = []
         tunnel_statuses: list[TunnelStatus] = []
 
-        # Discover account ID from zones if not provided
-        if self.account_id is None:
-            try:
-                self._discover_account_id()
-            except Exception as e:
-                errors.append(f"Failed to discover account ID: {e}")
-                logger.warning("cloudflare_account_discovery_failed", error=str(e))
-
-        # Fetch WAF events
         try:
-            waf_events = self._fetch_waf_events(lookback_hours=lookback_hours)
-            logger.info("cloudflare_waf_events_fetched", count=len(waf_events))
-        except Exception as e:
-            errors.append(f"Failed to fetch WAF events: {e}")
-            logger.warning("cloudflare_waf_fetch_failed", error=str(e))
+            # Discover account ID from zones if not provided
+            if self.account_id is None:
+                try:
+                    await self._discover_account_id()
+                except Exception as e:
+                    errors.append(f"Failed to discover account ID: {e}")
+                    logger.warning("cloudflare_account_discovery_failed", error=str(e))
 
-        # Fetch DNS analytics
-        try:
-            dns_analytics = self._fetch_dns_analytics(lookback_hours=lookback_hours)
-            logger.info("cloudflare_dns_analytics_fetched", zones=len(dns_analytics))
-        except Exception as e:
-            errors.append(f"Failed to fetch DNS analytics: {e}")
-            logger.warning("cloudflare_dns_fetch_failed", error=str(e))
-
-        # Fetch tunnel status (requires account_id)
-        if self.account_id:
+            # Fetch WAF events
             try:
-                tunnel_statuses = self._fetch_tunnels()
-                logger.info("cloudflare_tunnels_fetched", count=len(tunnel_statuses))
+                waf_events = await self._fetch_waf_events(
+                    lookback_hours=lookback_hours, errors=errors
+                )
+                logger.info("cloudflare_waf_events_fetched", count=len(waf_events))
             except Exception as e:
-                errors.append(f"Failed to fetch tunnel status: {e}")
-                logger.warning("cloudflare_tunnels_fetch_failed", error=str(e))
-        else:
-            errors.append("Tunnel status skipped: account_id not available")
+                errors.append(f"Failed to fetch WAF events: {e}")
+                logger.warning("cloudflare_waf_fetch_failed", error=str(e))
+
+            # Fetch DNS analytics
+            try:
+                dns_analytics = await self._fetch_dns_analytics(
+                    lookback_hours=lookback_hours, errors=errors
+                )
+                logger.info("cloudflare_dns_analytics_fetched", zones=len(dns_analytics))
+            except Exception as e:
+                errors.append(f"Failed to fetch DNS analytics: {e}")
+                logger.warning("cloudflare_dns_fetch_failed", error=str(e))
+
+            # Fetch tunnel status (requires account_id)
+            if self.account_id:
+                try:
+                    tunnel_statuses = await self._fetch_tunnels()
+                    logger.info("cloudflare_tunnels_fetched", count=len(tunnel_statuses))
+                except Exception as e:
+                    errors.append(f"Failed to fetch tunnel status: {e}")
+                    logger.warning("cloudflare_tunnels_fetch_failed", error=str(e))
+            else:
+                errors.append("Tunnel status skipped: account_id not available")
+        finally:
+            await self.aclose()
 
         return CloudflareData(
             waf_events=waf_events,
@@ -139,9 +153,9 @@ class CloudflareClient:
             errors=errors,
         )
 
-    def _discover_account_id(self) -> None:
+    async def _discover_account_id(self) -> None:
         """Discover account ID from zones list."""
-        zones = self._get_zones()
+        zones = await self._get_zones()
         if zones and len(zones) > 0:
             # All zones should be in the same account
             account = zones[0].get("account", {})
@@ -152,12 +166,12 @@ class CloudflareClient:
                 zone_count=len(zones),
             )
 
-    def _get_zones(self) -> list[dict[str, Any]]:
+    async def _get_zones(self) -> list[dict[str, Any]]:
         """Get list of zones for the account (cached)."""
         if self._zones is not None:
             return self._zones
 
-        response = self.http_client.get(
+        response = await self.http_client.get(
             "https://api.cloudflare.com/client/v4/zones",
             params={"per_page": 50},
         )
@@ -171,16 +185,21 @@ class CloudflareClient:
         self._zones = data.get("result", [])
         return self._zones
 
-    def _fetch_waf_events(self, lookback_hours: int = 24) -> list[WAFEvent]:
+    async def _fetch_waf_events(
+        self,
+        lookback_hours: int = 24,
+        errors: Optional[list[str]] = None,
+    ) -> list[WAFEvent]:
         """Fetch WAF events using GraphQL.
 
         Args:
             lookback_hours: Hours of history to fetch.
+            errors: Optional list to append non-fatal zone errors.
 
         Returns:
             List of WAFEvent objects.
         """
-        zones = self._get_zones()
+        zones = await self._get_zones()
         if not zones:
             return []
 
@@ -229,16 +248,27 @@ class CloudflareClient:
             }
 
             try:
-                response = self.http_client.post(
+                response = await self.http_client.post(
                     GRAPHQL_ENDPOINT,
                     json={"query": query, "variables": variables},
                 )
                 response.raise_for_status()
                 data = response.json()
 
-                # Navigate GraphQL response
-                viewer = data.get("data", {}).get("viewer", {})
-                zones_data = viewer.get("zones", [])
+                if data.get("errors"):
+                    gql_err = data["errors"]
+                    logger.warning(
+                        "cloudflare_waf_graphql_error",
+                        zone=zone_name,
+                        errors=gql_err,
+                    )
+                    if errors is not None:
+                        errors.append(f"WAF GraphQL error for {zone_name}: {gql_err}")
+                    continue
+
+                # Navigate GraphQL response safely
+                viewer = (data.get("data") or {}).get("viewer") or {}
+                zones_data = viewer.get("zones") or []
                 if zones_data:
                     fw_events = zones_data[0].get("firewallEventsAdaptive", [])
                     for event in fw_events:
@@ -274,6 +304,8 @@ class CloudflareClient:
                     zone=zone_name,
                     error=str(e),
                 )
+                if errors is not None:
+                    errors.append(f"WAF fetch failed for {zone_name}: {e}")
 
         return events
 
@@ -297,16 +329,21 @@ class CloudflareClient:
             return "log"  # Allowed but logged
         return "log"
 
-    def _fetch_dns_analytics(self, lookback_hours: int = 24) -> list[DNSAnalytics]:
+    async def _fetch_dns_analytics(
+        self,
+        lookback_hours: int = 24,
+        errors: Optional[list[str]] = None,
+    ) -> list[DNSAnalytics]:
         """Fetch DNS analytics using GraphQL.
 
         Args:
             lookback_hours: Hours of history to fetch.
+            errors: Optional list to append non-fatal zone errors.
 
         Returns:
             List of DNSAnalytics objects (one per zone).
         """
-        zones = self._get_zones()
+        zones = await self._get_zones()
         if not zones:
             return []
 
@@ -348,16 +385,27 @@ class CloudflareClient:
             }
 
             try:
-                response = self.http_client.post(
+                response = await self.http_client.post(
                     GRAPHQL_ENDPOINT,
                     json={"query": query, "variables": variables},
                 )
                 response.raise_for_status()
                 data = response.json()
 
-                # Navigate GraphQL response
-                viewer = data.get("data", {}).get("viewer", {})
-                zones_data = viewer.get("zones", [])
+                if data.get("errors"):
+                    gql_err = data["errors"]
+                    logger.warning(
+                        "cloudflare_dns_graphql_error",
+                        zone=zone_name,
+                        errors=gql_err,
+                    )
+                    if errors is not None:
+                        errors.append(f"DNS GraphQL error for {zone_name}: {gql_err}")
+                    continue
+
+                # Navigate GraphQL response safely
+                viewer = (data.get("data") or {}).get("viewer") or {}
+                zones_data = viewer.get("zones") or []
 
                 total_queries = 0
                 noerror = 0
@@ -372,16 +420,17 @@ class CloudflareClient:
                         dims = group.get("dimensions", {})
                         query_type = dims.get("queryType", "UNKNOWN")
                         response_code = dims.get("responseCode", 0)
+                        code_str = str(response_code).upper()
 
                         total_queries += count
                         query_types[query_type] = query_types.get(query_type, 0) + count
 
-                        # Aggregate by response code
-                        if response_code == 0:  # NOERROR
+                        # Aggregate by response code (Cloudflare returns IANA string or int)
+                        if code_str in ("NOERROR", "0"):
                             noerror += count
-                        elif response_code == 3:  # NXDOMAIN
+                        elif code_str in ("NXDOMAIN", "3"):
                             nxdomain += count
-                        elif response_code == 2:  # SERVFAIL
+                        elif code_str in ("SERVFAIL", "2"):
                             servfail += count
 
                 if total_queries > 0:
@@ -404,10 +453,12 @@ class CloudflareClient:
                     zone=zone_name,
                     error=str(e),
                 )
+                if errors is not None:
+                    errors.append(f"DNS fetch failed for {zone_name}: {e}")
 
         return analytics
 
-    def _fetch_tunnels(self) -> list[TunnelStatus]:
+    async def _fetch_tunnels(self) -> list[TunnelStatus]:
         """Fetch tunnel status using REST API.
 
         Returns:
@@ -416,7 +467,10 @@ class CloudflareClient:
         if not self.account_id:
             return []
 
-        response = self.http_client.get(
+        if not _ACCOUNT_ID_RE.match(self.account_id):
+            raise ValueError(f"Invalid Cloudflare account_id format: {self.account_id!r}")
+
+        response = await self.http_client.get(
             f"https://api.cloudflare.com/client/v4/accounts/{self.account_id}/cfd_tunnel",
             params={"per_page": 50},
         )

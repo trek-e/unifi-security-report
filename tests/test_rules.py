@@ -24,8 +24,8 @@ class TestRuleAggregation:
     """Tests for rule aggregation and counting."""
 
     def test_all_rules_count(self):
-        """Verify total rule count is 29 (4 + 7 + 5 + 7 + 4 + 2)."""
-        assert len(ALL_RULES) == 29, f"Expected 29 rules, got {len(ALL_RULES)}"
+        """Verify total rule count is 30 (4 + 7 + 5 + 7 + 5 + 2)."""
+        assert len(ALL_RULES) == 30, f"Expected 30 rules, got {len(ALL_RULES)}"
 
     def test_security_rules_count(self):
         """Verify security has 4 rules."""
@@ -44,8 +44,8 @@ class TestRuleAggregation:
         assert len(SYSTEM_RULES) == 7
 
     def test_wireless_rules_count(self):
-        """Verify wireless has 4 rules."""
-        assert len(WIRELESS_RULES) == 4
+        """Verify wireless has 5 rules."""
+        assert len(WIRELESS_RULES) == 5
 
     def test_health_rules_count(self):
         """Verify health has 2 rules (PoE disconnect/overload)."""
@@ -282,7 +282,7 @@ class TestEngineIntegration:
             timestamp=datetime.now(timezone.utc),
             source=LogSource.API,
             event_type="EVT_AP_Interference",
-            message="Radar detected, switching channels",
+            message="High wireless interference detected",
             device_name="Lab-AP",
         )
 

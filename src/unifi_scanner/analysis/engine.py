@@ -1,5 +1,6 @@
 """Main analysis engine for processing UniFi logs."""
 
+from datetime import timezone
 from typing import Any, Dict, List, Optional
 
 import structlog
@@ -75,11 +76,15 @@ class AnalysisEngine:
             Unknown event types are tracked but don't produce findings
             (they go in the UNCATEGORIZED bucket which is logged separately).
         """
-        rule = self._registry.find_matching_rule(entry.event_type, entry.message)
+        rule = self._registry.find_matching_rule(
+            entry.event_type,
+            entry.message,
+            include_stateful=False,
+        )
 
-        if rule is None or isinstance(rule, StatefulRule):
+        if rule is None:
             # Track unknown event type
-            if rule is None and not self._registry.is_known_event_type(entry.event_type):
+            if not self._registry.is_known_event_type(entry.event_type):
                 self._unknown_event_types[entry.event_type] = (
                     self._unknown_event_types.get(entry.event_type, 0) + 1
                 )
@@ -104,7 +109,8 @@ class AnalysisEngine:
             List of Finding objects (one per matched entry).
             Note: This does NOT deduplicate - use FindingStore for that.
         """
-        findings = []
+        findings: List[Finding] = []
+        self._unknown_event_types.clear()
 
         # 1. Reset all rules
         for rule in self.registry.all_rules:
@@ -117,11 +123,16 @@ class AnalysisEngine:
                 findings.append(finding)
 
             # 3. Stateful rules
-            for rule in self.registry.all_rules:
+            for rule in self.registry.get_rules(entry.event_type):
                 if isinstance(rule, StatefulRule) and rule.matches(entry.event_type, entry.message):
                     stateful_finding = rule.process(entry)
                     if stateful_finding:
                         findings.append(stateful_finding)
+
+        # 4. Finalize stateful rules (emit aggregated findings)
+        for rule in self.registry.all_rules:
+            if isinstance(rule, StatefulRule):
+                findings.extend(rule.finalize())
 
         logger.info(
             "analysis_complete",
@@ -180,12 +191,17 @@ class AnalysisEngine:
         # Device name with MAC fallback per user decision
         device_display = entry.device_name or entry.device_mac or "Unknown device"
 
-        context = {
+        ts = (
+            entry.timestamp.astimezone(timezone.utc)
+            if entry.timestamp.tzinfo is not None
+            else entry.timestamp
+        )
+        context: Dict[str, Any] = {
             "device_name": device_display,
             "device_mac": entry.device_mac or "Unknown",
             "event_type": entry.event_type,
             "message": entry.message,
-            "timestamp": entry.timestamp.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "timestamp": ts.strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
 
         # Extract common fields from raw_data
@@ -193,6 +209,7 @@ class AnalysisEngine:
         context["ip"] = raw.get("ip", raw.get("client_ip", raw.get("src_ip", "Unknown")))
         context["user"] = raw.get("admin", raw.get("user", raw.get("username", "Unknown")))
         context["subsystem"] = raw.get("subsystem", entry.metadata.get("subsystem", "Unknown"))
+        context["port"] = raw.get("port", raw.get("sw_port", "Unknown"))
 
         # Wireless-specific fields (WIFI-05, WIFI-06)
         # Radio band translation (ng -> 2.4GHz, na -> 5GHz)
@@ -213,12 +230,14 @@ class AnalysisEngine:
         context["ap_to_name"] = raw.get("ap_to_name", raw.get("ap_to", "Unknown"))
 
         # RSSI to quality translation
-        rssi = raw.get("rssi") or raw.get("signal")
-        if isinstance(rssi, (int, float)):
+        rssi = raw.get("rssi")
+        if rssi is None:
+            rssi = raw.get("signal")
+        if isinstance(rssi, (int, float)) and not isinstance(rssi, bool):
             context["rssi"] = int(rssi)
             context["rssi_quality"] = rssi_to_quality(int(rssi))
         else:
-            context["rssi"] = None
+            context["rssi"] = "N/A"
             context["rssi_quality"] = "Unknown"
 
         # Client identifier for roaming
@@ -240,8 +259,8 @@ class AnalysisEngine:
             Formatted string with placeholders replaced
         """
         # Use defaultdict-like behavior for missing keys
-        class SafeDict(dict):
-            def __missing__(self, key):
+        class SafeDict(dict):  # type: ignore[type-arg]
+            def __missing__(self, key: str) -> str:
                 logger.debug("template_missing_key", key=key)
                 return "Unknown"
 

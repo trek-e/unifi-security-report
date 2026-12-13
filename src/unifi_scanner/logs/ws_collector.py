@@ -9,7 +9,7 @@ events collected from the real-time WebSocket stream.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import structlog
@@ -113,7 +113,12 @@ class WSLogCollector:
 
             # Filter by since_timestamp if provided
             if self.since_timestamp:
-                effective_cutoff = self.since_timestamp - CLOCK_SKEW_TOLERANCE
+                since_utc = (
+                    self.since_timestamp.replace(tzinfo=timezone.utc)
+                    if self.since_timestamp.tzinfo is None
+                    else self.since_timestamp.astimezone(timezone.utc)
+                )
+                effective_cutoff = since_utc - CLOCK_SKEW_TOLERANCE
                 original_count = len(events)
                 events = [
                     e for e in events
@@ -123,12 +128,21 @@ class WSLogCollector:
                     "ws_events_filtered",
                     before_filter=original_count,
                     after_filter=len(events),
-                    since=self.since_timestamp.isoformat(),
+                    since=since_utc.isoformat(),
                     effective_cutoff=effective_cutoff.isoformat(),
                 )
 
-            # Convert to LogEntry
-            entries = [self._to_log_entry(e) for e in events]
+            # Convert to LogEntry with per-event error isolation
+            entries: list[LogEntry] = []
+            for e in events:
+                try:
+                    entries.append(self._to_log_entry(e))
+                except Exception as item_err:
+                    logger.warning(
+                        "ws_event_parse_failed",
+                        event_type=getattr(e, "event_type", "unknown"),
+                        error=str(item_err),
+                    )
 
             logger.info(
                 "ws_collection_complete",
@@ -153,7 +167,7 @@ class WSLogCollector:
             LogEntry with mapped fields.
         """
         # Extract MAC address from event data
-        mac = event.data.get("mac", "unknown")
+        mac = event.data.get("mac") or "unknown"
 
         # Extract AP information
         ap = event.data.get("ap_name") or event.data.get("ap", "unknown")

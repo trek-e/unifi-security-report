@@ -6,7 +6,6 @@ This module handles:
 - Logout for session cleanup
 """
 
-import logging
 from typing import Optional, Tuple
 
 import httpx
@@ -15,7 +14,7 @@ import structlog
 from unifi_scanner.models import DeviceType
 
 from .endpoints import get_endpoints
-from .exceptions import AuthenticationError, ConnectionError, DeviceDetectionError
+from .exceptions import AuthenticationError, ConnectionError
 
 logger = structlog.get_logger(__name__)
 
@@ -97,9 +96,17 @@ def detect_device_type(
 
     # All ports failed
     ports_tried = ", ".join(str(p) for p in ports_to_try)
+    err_str = str(last_error or "").lower()
+    if "certificate verify failed" in err_str or "ssl" in err_str:
+        hint = (
+            f"SSL certificate verification failed on {host} (ports {ports_tried}). "
+            "Set UNIFI_VERIFY_SSL=false if using a self-signed certificate."
+        )
+    else:
+        hint = f"Tried ports {ports_tried}. Is the controller running? Check network connectivity."
     raise ConnectionError(
         message=f"Cannot connect to UniFi Controller at {host}",
-        hint=f"Tried ports {ports_tried}. Is the controller running? Check network connectivity.",
+        hint=hint,
     )
 
 
@@ -123,29 +130,36 @@ def _probe_port(
     Raises:
         httpx.RequestError: Connection or request failed.
     """
-    url = f"https://{host}:{port}/status"
-
     with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-        response = client.get(url)
+        response = client.get(f"https://{host}:{port}/status")
 
-    # Port 443 is almost always UDM-type devices
-    if port == 443:
-        return DeviceType.UDM_PRO
+        # Check response content for UniFi OS / UDM indicators
+        try:
+            data = response.json()
+            if any(
+                key in str(data).lower()
+                for key in ["unifi-os", "udm", "ucg", "unifi os"]
+            ):
+                return DeviceType.UDM_PRO
+        except Exception:
+            pass
 
-    # Check response content for UDM indicators
-    # UniFi OS devices often include version info or specific headers
-    try:
-        data = response.json()
-        # Look for indicators of UniFi OS / UDM devices
-        if any(
-            key in str(data).lower()
-            for key in ["unifi-os", "udm", "ucg", "unifi os"]
-        ):
+        # Probe UniFi OS proxy/CSRF indicators (important for UniFi OS Server on 11443
+        # and distinguishing UDM/UniFi OS vs reverse-proxied self-hosted on 443)
+        if port in (443, 11443):
+            try:
+                os_resp = client.get(f"https://{host}:{port}/proxy/network/status")
+                if os_resp.status_code == 200:
+                    return DeviceType.UDM_PRO
+                if os_resp.headers.get("x-csrf-token"):
+                    return DeviceType.UDM_PRO
+            except httpx.RequestError:
+                pass
+
+        if port == 443:
             return DeviceType.UDM_PRO
-    except Exception:
-        pass
 
-    # Port 8443 and 11443 with no UDM indicators are self-hosted
+    # Port 8443 and 11443 with no UniFi OS indicators are self-hosted
     return DeviceType.SELF_HOSTED
 
 
@@ -230,6 +244,7 @@ def logout(
     client: httpx.Client,
     base_url: str,
     device_type: DeviceType,
+    csrf_token: Optional[str] = None,
 ) -> None:
     """Logout from the UniFi Controller (best-effort).
 
@@ -240,12 +255,14 @@ def logout(
         client: httpx.Client instance with active session.
         base_url: Base URL of the controller.
         device_type: The type of UniFi controller.
+        csrf_token: Optional CSRF token required for UniFi OS logout.
     """
     endpoints = get_endpoints(device_type)
     logout_url = f"{base_url}{endpoints.logout}"
+    headers = {"x-csrf-token": csrf_token} if csrf_token else None
 
     try:
-        response = client.post(logout_url)
+        response = client.post(logout_url, headers=headers)
         if response.status_code == 200:
             logger.debug("logout_successful")
         else:

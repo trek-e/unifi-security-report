@@ -9,6 +9,7 @@ The MongoDB database on UDM Pro devices stores blocked threats in the
 """
 
 import json
+import socket
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -119,7 +120,15 @@ class MongoIPSCollector:
             client = self._connect()
             try:
                 raw_alerts = self._query_alerts(client, since_timestamp, limit)
-                normalized = [self._normalize_alert(a) for a in raw_alerts]
+                normalized: List[Dict[str, Any]] = []
+                for alert in raw_alerts:
+                    try:
+                        normalized.append(self._normalize_alert(alert))
+                    except Exception as item_err:
+                        logger.warning(
+                            "mongo_alert_normalize_failed",
+                            error=str(item_err),
+                        )
 
                 logger.info(
                     "mongo_ips_collection_complete",
@@ -141,6 +150,10 @@ class MongoIPSCollector:
     def _connect(self) -> paramiko.SSHClient:
         """Establish SSH connection to the device."""
         client = paramiko.SSHClient()
+        try:
+            client.load_system_host_keys()
+        except Exception:
+            pass
 
         if self.host_key_fingerprint:
             client.set_missing_host_key_policy(
@@ -211,24 +224,38 @@ class MongoIPSCollector:
         Returns:
             List of raw alert documents from MongoDB.
         """
+        safe_limit = int(limit)
+        if safe_limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+
         # Build MongoDB query
         query_filter = f'{{"key": "{self.THREAT_KEY}"'
 
         if since_timestamp:
+            since_utc = (
+                since_timestamp.replace(tzinfo=timezone.utc)
+                if since_timestamp.tzinfo is None
+                else since_timestamp.astimezone(timezone.utc)
+            )
             # MongoDB stores time in milliseconds
-            since_ms = int(since_timestamp.timestamp() * 1000)
+            since_ms = int(since_utc.timestamp() * 1000)
             query_filter += f', "time": {{"$gte": NumberLong({since_ms})}}'
 
         query_filter += "}"
 
-        # MongoDB shell command
-        # Use printjson for each document to get valid JSON output
+        # Support both mongosh (MongoDB 6+) and legacy mongo shell
+        js_expr = (
+            f"db.{self.MONGO_COLLECTION}.find({query_filter})"
+            f".sort({{time: -1}}).limit({safe_limit}).forEach(function(d) {{"
+            f"print(JSON.stringify(d));"
+            f"}});"
+        )
         mongo_cmd = (
-            f'mongo --port {self.MONGO_PORT} --quiet {self.MONGO_DB} --eval \''
-            f'db.{self.MONGO_COLLECTION}.find({query_filter})'
-            f'.sort({{time: -1}}).limit({limit}).forEach(function(d) {{'
-            f'printjson(d);'
-            f'}});\''
+            f"if command -v mongosh >/dev/null 2>&1; then "
+            f"mongosh --port {self.MONGO_PORT} --quiet {self.MONGO_DB} --eval '{js_expr}'; "
+            f"elif command -v mongo >/dev/null 2>&1; then "
+            f"mongo --port {self.MONGO_PORT} --quiet {self.MONGO_DB} --eval '{js_expr}'; "
+            f"else echo 'MONGO_SHELL_NOT_FOUND' >&2; exit 127; fi"
         )
 
         logger.debug("mongo_query", command=mongo_cmd[:200])
@@ -239,23 +266,31 @@ class MongoIPSCollector:
             channel.settimeout(self.timeout)
 
             output = stdout.read().decode("utf-8", errors="replace")
+            error_output = stderr.read().decode("utf-8", errors="replace")
             exit_status = channel.recv_exit_status()
 
             if exit_status != 0:
-                error_output = stderr.read().decode("utf-8", errors="replace")
-                logger.warning(
-                    "mongo_query_error",
-                    exit_status=exit_status,
-                    stderr=error_output[:500],
-                )
+                if "MONGO_SHELL_NOT_FOUND" in error_output or "couldn't connect" in error_output.lower():
+                    logger.warning(
+                        "mongo_unavailable_check_unifi_v11_postgresql",
+                        exit_status=exit_status,
+                        stderr=error_output[:500],
+                        hint="UniFi Network 11+ migrated from MongoDB to PostgreSQL; MongoDB fallback is only applicable to UniFi Network <= 10.x.",
+                    )
+                else:
+                    logger.warning(
+                        "mongo_query_error",
+                        exit_status=exit_status,
+                        stderr=error_output[:500],
+                    )
                 return []
 
-            # Parse JSON output (one document per printjson call)
+            # Parse JSON output (one document per print call, or multi-line printjson)
             alerts = self._parse_mongo_output(output)
             logger.debug("mongo_query_results", count=len(alerts))
             return alerts
 
-        except TimeoutError as e:
+        except (TimeoutError, socket.timeout) as e:
             raise SSHCollectionError(
                 message=f"MongoDB query timed out after {self.timeout}s",
                 host=self.host,
@@ -350,29 +385,29 @@ class MongoIPSCollector:
         Returns:
             Normalized alert dictionary.
         """
-        params = alert.get("parameters", {})
+        params = alert.get("parameters") or {}
 
         # Extract source IP
-        src_ip_data = params.get("SRC_IP", {})
+        src_ip_data = params.get("SRC_IP") or {}
         src_ip = src_ip_data.get("name") or src_ip_data.get("target_id", "")
 
         # Extract destination IP
-        dst_ip_data = params.get("DST_IP", {})
+        dst_ip_data = params.get("DST_IP") or {}
         dst_ip = dst_ip_data.get("name") or dst_ip_data.get("target_id", "")
 
         # Extract device info
-        device_data = params.get("DEVICE", {})
+        device_data = params.get("DEVICE") or {}
         device_name = device_data.get("name", "")
         device_model = device_data.get("model", "")
 
         # Convert timestamp (milliseconds to datetime)
-        time_ms = alert.get("time", 0)
+        time_ms = alert.get("time") or 0
         if isinstance(time_ms, str):
             time_ms = int(time_ms)
         timestamp = datetime.fromtimestamp(time_ms / 1000, tz=timezone.utc)
 
         # Map severity
-        severity_str = alert.get("severity", "MEDIUM").upper()
+        severity_str = (alert.get("severity") or "MEDIUM").upper()
         severity_map = {"HIGH": 1, "MEDIUM": 2, "LOW": 3}
         severity_int = severity_map.get(severity_str, 2)
 

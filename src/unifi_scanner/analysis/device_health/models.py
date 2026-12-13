@@ -46,6 +46,29 @@ class DeviceStats(BaseModel):
         default=False, description="Whether device reports temperature"
     )
 
+    # UniFi Network v11 Integration API telemetry (optional)
+    state: Optional[str] = Field(
+        default=None, description="Device state from v11 API (e.g., ONLINE, OFFLINE)"
+    )
+    firmware_version: Optional[str] = Field(
+        default=None, description="Device firmware version"
+    )
+    firmware_updatable: bool = Field(
+        default=False, description="Whether a firmware update is available"
+    )
+    supported: Optional[bool] = Field(
+        default=None, description="Whether the hardware model is supported"
+    )
+    load_avg_1m: Optional[float] = Field(default=None, description="1-min load average")
+    load_avg_5m: Optional[float] = Field(default=None, description="5-min load average")
+    load_avg_15m: Optional[float] = Field(default=None, description="15-min load average")
+    max_radio_tx_retries_pct: Optional[float] = Field(
+        default=None, description="Highest wireless radio TX retries percentage"
+    )
+    poe_limited_ports: List[int] = Field(
+        default_factory=list, description="Switch port indices with PoE LIMITED state"
+    )
+
     @property
     def uptime_days(self) -> float:
         """Calculate uptime in days."""
@@ -86,11 +109,11 @@ class DeviceStats(BaseModel):
             DeviceStats instance with parsed fields
         """
         # Extract system stats if present
-        system_stats = response.get("system-stats", {})
+        system_stats = response.get("system-stats")
         cpu_percent: Optional[float] = None
         memory_percent: Optional[float] = None
 
-        if system_stats:
+        if isinstance(system_stats, dict):
             cpu_str = system_stats.get("cpu")
             if cpu_str is not None:
                 try:
@@ -109,36 +132,37 @@ class DeviceStats(BaseModel):
         temperature_c: Optional[float] = None
         has_temperature = False
 
-        # Try general_temperature first (simple float)
-        general_temp = response.get("general_temperature")
-        if general_temp is not None:
-            try:
-                temperature_c = float(general_temp)
-                has_temperature = True
-            except (ValueError, TypeError):
-                pass
+        if response.get("has_temperature") is not False:
+            # Try general_temperature first (simple float)
+            general_temp = response.get("general_temperature")
+            if general_temp is not None:
+                try:
+                    temperature_c = float(general_temp)
+                    has_temperature = True
+                except (ValueError, TypeError):
+                    pass
 
-        # Try temps dict if general_temperature not found
-        if temperature_c is None:
-            temps = response.get("temps", {})
-            if temps:
-                # Prefer "Board (CPU)" if available, otherwise take first available
-                temp_str = temps.get("Board (CPU)")
-                if temp_str is None and temps:
-                    # Get first available temperature
-                    temp_str = next(iter(temps.values()), None)
+            # Try temps dict if general_temperature not found
+            if temperature_c is None:
+                temps = response.get("temps")
+                if isinstance(temps, dict) and temps:
+                    # Prefer "Board (CPU)" if available, otherwise take first available
+                    temp_str = temps.get("Board (CPU)")
+                    if temp_str is None:
+                        # Get first available temperature
+                        temp_str = next(iter(temps.values()), None)
 
-                if temp_str is not None:
-                    # Parse format like "72 C"
-                    temperature_c = _parse_temperature_string(temp_str)
-                    if temperature_c is not None:
-                        has_temperature = True
+                    if temp_str is not None:
+                        # Parse format like "72 C" or "158 F"
+                        temperature_c = _parse_temperature_string(temp_str)
+                        if temperature_c is not None:
+                            has_temperature = True
 
         return cls(
-            mac=response.get("mac", ""),
-            name=response.get("name", "Unknown"),
-            model=response.get("model", "Unknown"),
-            device_type=response.get("type", "unknown"),
+            mac=response.get("mac") or "",
+            name=response.get("name") or "Unknown",
+            model=response.get("model") or "Unknown",
+            device_type=response.get("type") or "unknown",
             cpu_percent=cpu_percent,
             memory_percent=memory_percent,
             uptime_seconds=response.get("uptime"),
@@ -146,23 +170,133 @@ class DeviceStats(BaseModel):
             has_temperature=has_temperature,
         )
 
+    @classmethod
+    def from_integration_api(
+        cls,
+        device: Dict[str, Any],
+        details: Optional[Dict[str, Any]] = None,
+        stats: Optional[Dict[str, Any]] = None,
+    ) -> "DeviceStats":
+        """Create DeviceStats from official UniFi Network v11 Integration API payloads."""
+        features = device.get("features") or []
+        if isinstance(features, dict):
+            feature_keys = set(features.keys())
+        elif isinstance(features, list):
+            feature_keys = set(features)
+        else:
+            feature_keys = set()
+
+        if "gateway" in feature_keys:
+            dev_type = "udm"
+        elif "switching" in feature_keys:
+            dev_type = "usw"
+        elif "accessPoint" in feature_keys:
+            dev_type = "uap"
+        else:
+            dev_type = "unknown"
+
+        instance = cls(
+            mac=device.get("macAddress") or "",
+            name=device.get("name") or "Unknown",
+            model=device.get("model") or "Unknown",
+            device_type=dev_type,
+        )
+        instance.merge_integration_data(device, details=details, stats=stats)
+        return instance
+
+    def merge_integration_data(
+        self,
+        device: Dict[str, Any],
+        details: Optional[Dict[str, Any]] = None,
+        stats: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Merge UniFi Network v11 Integration API telemetry onto DeviceStats."""
+        if device.get("state"):
+            self.state = str(device["state"])
+        if device.get("firmwareVersion"):
+            self.firmware_version = str(device["firmwareVersion"])
+        if "firmwareUpdatable" in device:
+            self.firmware_updatable = bool(device["firmwareUpdatable"])
+        if "supported" in device and device["supported"] is not None:
+            self.supported = bool(device["supported"])
+
+        if isinstance(details, dict):
+            interfaces = details.get("interfaces") or {}
+            ports = interfaces.get("ports") if isinstance(interfaces, dict) else None
+            if isinstance(ports, list):
+                limited: List[int] = []
+                for port in ports:
+                    if not isinstance(port, dict):
+                        continue
+                    poe = port.get("poe")
+                    if isinstance(poe, dict) and poe.get("state") == "LIMITED":
+                        idx = port.get("idx")
+                        if isinstance(idx, int):
+                            limited.append(idx)
+                self.poe_limited_ports = sorted(limited)
+
+        if isinstance(stats, dict):
+            if self.cpu_percent is None and stats.get("cpuUtilizationPct") is not None:
+                try:
+                    self.cpu_percent = float(stats["cpuUtilizationPct"])
+                except (ValueError, TypeError):
+                    pass
+            if self.memory_percent is None and stats.get("memoryUtilizationPct") is not None:
+                try:
+                    self.memory_percent = float(stats["memoryUtilizationPct"])
+                except (ValueError, TypeError):
+                    pass
+            if self.uptime_seconds is None and stats.get("uptimeSec") is not None:
+                try:
+                    self.uptime_seconds = int(stats["uptimeSec"])
+                except (ValueError, TypeError):
+                    pass
+
+            for src_key, dst_attr in (
+                ("loadAverage1Min", "load_avg_1m"),
+                ("loadAverage5Min", "load_avg_5m"),
+                ("loadAverage15Min", "load_avg_15m"),
+            ):
+                if stats.get(src_key) is not None:
+                    try:
+                        setattr(self, dst_attr, float(stats[src_key]))
+                    except (ValueError, TypeError):
+                        pass
+
+            interfaces = stats.get("interfaces") or {}
+            radios = interfaces.get("radios") if isinstance(interfaces, dict) else None
+            if isinstance(radios, list):
+                retries: List[float] = []
+                for radio in radios:
+                    if isinstance(radio, dict) and radio.get("txRetriesPct") is not None:
+                        try:
+                            retries.append(float(radio["txRetriesPct"]))
+                        except (ValueError, TypeError):
+                            pass
+                if retries:
+                    self.max_radio_tx_retries_pct = max(retries)
+
 
 def _parse_temperature_string(temp_str: str) -> Optional[float]:
-    """Parse temperature string like '72 C' to float.
+    """Parse temperature string like '72 C', '72°C', or '158 F' to float Celsius.
 
     Args:
-        temp_str: Temperature string in format like '72 C' or '72.5 C'
+        temp_str: Temperature string in format like '72 C', '72.5°C', or '158 F'
 
     Returns:
-        Temperature as float, or None if parsing fails
+        Temperature as float Celsius, or None if parsing fails
     """
     if not isinstance(temp_str, str):
         return None
 
-    # Remove units and whitespace
-    cleaned = temp_str.replace("C", "").replace("F", "").strip()
+    upper = temp_str.upper()
+    is_fahrenheit = "F" in upper
+    cleaned = upper.replace("°", "").replace("C", "").replace("F", "").strip()
     try:
-        return float(cleaned)
+        val = float(cleaned)
+        if is_fahrenheit:
+            return (val - 32.0) * 5.0 / 9.0
+        return val
     except (ValueError, TypeError):
         return None
 

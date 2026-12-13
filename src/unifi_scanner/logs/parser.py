@@ -43,7 +43,7 @@ class LogParser:
                     "event_parse_failed",
                     index=i,
                     error=str(e),
-                    event_key=event.get("key", "unknown"),
+                    event_key=event.get("key", "unknown") if isinstance(event, dict) else "unknown",
                 )
         logger.debug("api_events_parsed", total=len(events), successful=len(entries))
         return entries
@@ -97,7 +97,7 @@ class LogParser:
             if isinstance(parsed, list):
                 logger.debug("format_detected", format="json_array")
                 return self.parse_api_events(parsed)
-            elif isinstance(parsed, dict) and "data" in parsed:
+            elif isinstance(parsed, dict) and isinstance(parsed.get("data"), list):
                 logger.debug("format_detected", format="json_wrapped")
                 return self.parse_api_events(parsed["data"])
             elif isinstance(parsed, dict):

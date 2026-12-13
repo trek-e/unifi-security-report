@@ -3,9 +3,10 @@
 Aggregates all category rules and provides convenience functions.
 """
 
+import copy
 from typing import List
 
-from unifi_scanner.analysis.rules.base import Rule, RuleRegistry
+from unifi_scanner.analysis.rules.base import Rule, RuleRegistry, StatefulRule
 from unifi_scanner.analysis.rules.security import SECURITY_RULES
 from unifi_scanner.analysis.rules.connectivity import CONNECTIVITY_RULES
 from unifi_scanner.analysis.rules.performance import PERFORMANCE_RULES
@@ -37,7 +38,10 @@ def get_default_registry() -> RuleRegistry:
     """
     registry = RuleRegistry()
     for rule in ALL_RULES:
-        registry.register(rule)
+        if isinstance(rule, StatefulRule):
+            registry.register(copy.deepcopy(rule))
+        else:
+            registry.register(rule)
     return registry
 
 

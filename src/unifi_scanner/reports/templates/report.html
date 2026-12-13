@@ -54,7 +54,7 @@
     <label for="toggle-low" style="cursor: pointer; color: #2282FF; text-decoration: underline; font-weight: 500; display: inline-block; padding: 10px 0;">
         Show LOW severity findings ({{ counts.low_count }})
     </label>
-    <div class="low-content" style="display: none;">
+    <div class="low-content">
         {% set severity = "low" %}
         {% set findings = low_findings %}
         {% set count = counts.low_count %}
@@ -70,7 +70,7 @@
 {% include "health_section.html" %}
 
 {# Cloudflare Security Section (optional integration) #}
-{% if integrations and integrations.has_data %}
+{% if integrations and integrations.sections %}
     {% set cf_section = integrations.get_section('cloudflare') %}
     {% if cf_section and cf_section.success and cf_section.data %}
         {% with cloudflare=cf_section.data %}

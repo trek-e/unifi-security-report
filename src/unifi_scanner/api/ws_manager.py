@@ -33,6 +33,7 @@ Example usage:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import threading
 from typing import TYPE_CHECKING
 
@@ -81,16 +82,17 @@ class WebSocketManager:
         manager.stop()
     """
 
-    def __init__(self) -> None:
+    def __init__(self, buffer_size: int = 10000) -> None:
         """Initialize the WebSocket manager.
 
-        Constructor takes no args for lazy initialization.
-        Call start() to begin WebSocket connection.
+        Args:
+            buffer_size: Maximum events to retain in the ring buffer.
         """
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_ready = threading.Event()
         self._client: UnifiWebSocketClient | None = None
-        self._buffer: WebSocketEventBuffer = WebSocketEventBuffer()
+        self._buffer: WebSocketEventBuffer = WebSocketEventBuffer(max_size=buffer_size)
         self._running: bool = False
 
     def start(
@@ -99,7 +101,8 @@ class WebSocketManager:
         site: str,
         cookies: dict[str, str],
         device_type: DeviceType,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
+        cookie_provider: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         """Start the WebSocket client in a background thread.
 
@@ -111,21 +114,26 @@ class WebSocketManager:
             site: Site name to connect to.
             cookies: Authentication cookies from REST session.
             device_type: Type of UniFi controller.
-            verify_ssl: Whether to verify SSL certificates (default: False).
+            verify_ssl: Whether to verify SSL certificates (default: True).
+            cookie_provider: Optional callable returning fresh cookies on reconnect.
         """
         if self._running:
             logger.warning("websocket_manager_already_running")
             return
 
-        # Create the WebSocket client
-        self._client = UnifiWebSocketClient(
-            base_url=base_url,
-            site=site,
-            cookies=cookies,
-            device_type=device_type,
-            verify_ssl=verify_ssl,
-        )
+        # Create the WebSocket client (pass cookie_provider only when provided)
+        client_kwargs: dict[str, object] = {
+            "base_url": base_url,
+            "site": site,
+            "cookies": cookies,
+            "device_type": device_type,
+            "verify_ssl": verify_ssl,
+        }
+        if cookie_provider is not None:
+            client_kwargs["cookie_provider"] = cookie_provider
+        self._client = UnifiWebSocketClient(**client_kwargs)  # type: ignore[arg-type]
 
+        self._loop_ready.clear()
         self._running = True
 
         # Create and start the background thread
@@ -168,6 +176,7 @@ class WebSocketManager:
         # Create new event loop for this thread
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        self._loop_ready.set()
 
         try:
             # Run the async main logic
@@ -180,26 +189,29 @@ class WebSocketManager:
             )
         finally:
             # Clean up the loop
+            self._running = False
             self._loop.close()
             self._loop = None
 
     async def _async_main(self) -> None:
         """Main async logic for WebSocket operation.
 
-        Connects to WebSocket and listens for events until stopped.
+        Connects to WebSocket and listens for events until stopped,
+        retrying initial connection with backoff if needed.
         """
         if self._client is None:
             return
 
         try:
-            # Attempt connection
-            connected = await self._client.connect()
-            if not connected:
-                logger.warning("websocket_manager_connection_failed")
-                return
-
-            # Listen for events (runs until stop() is called)
-            await self._client.listen(self._on_event)
+            backoff = 5.0
+            while self._running:
+                connected = await self._client.connect()
+                if connected:
+                    await self._client.listen(self._on_event)
+                    break
+                logger.warning("websocket_manager_connection_failed", retry_in=backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60.0)
 
         except Exception as e:
             logger.error(
@@ -232,14 +244,18 @@ class WebSocketManager:
 
         self._running = False
 
+        # Wait briefly if thread just started and hasn't created _loop yet
+        if self._thread is not None and self._thread.is_alive():
+            self._loop_ready.wait(timeout=1.0)
+
         # Schedule client stop in the background loop
         if self._loop is not None and self._client is not None:
             try:
-                # Schedule stop coroutine from outside the loop
-                asyncio.run_coroutine_threadsafe(
+                future = asyncio.run_coroutine_threadsafe(
                     self._client.stop(),
                     self._loop,
                 )
+                future.result(timeout=3.0)
             except Exception as e:
                 logger.debug(
                     "websocket_manager_stop_schedule_error",
@@ -269,4 +285,4 @@ class WebSocketManager:
         if self._client is None:
             return False
 
-        return self._client.is_connected()
+        return self._running

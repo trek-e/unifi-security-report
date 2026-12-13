@@ -10,7 +10,7 @@ Models for:
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -106,7 +106,8 @@ class CloudflareData(BaseModel):
         default_factory=list, description="Tunnel health data"
     )
     collected_at: datetime = Field(
-        default_factory=datetime.utcnow, description="When data was fetched"
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="When data was fetched",
     )
     errors: List[str] = Field(
         default_factory=list, description="Non-fatal errors during collection"

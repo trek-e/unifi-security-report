@@ -4,6 +4,10 @@ Provides fallback log collection when API access is insufficient.
 Connects to UniFi devices via SSH and reads log files directly.
 """
 
+import base64
+import hashlib
+import shlex
+import socket
 from typing import List, Optional
 
 import paramiko
@@ -53,14 +57,14 @@ class _FingerprintVerifyPolicy(MissingHostKeyPolicy):
     """
 
     def __init__(self, expected_fingerprint: str) -> None:
-        """Initialize with expected fingerprint.
-
-        Args:
-            expected_fingerprint: Hex fingerprint with colons (e.g., "aa:bb:cc:...")
-        """
+        """Initialize with expected fingerprint (SHA256:... or MD5 hex)."""
         super().__init__()
-        # Normalize fingerprint: lowercase, handle with/without colons
-        self.expected = expected_fingerprint.lower().replace(":", "")
+        self.raw_expected = expected_fingerprint.strip()
+        self.is_sha256 = self.raw_expected.upper().startswith("SHA256:")
+        if self.is_sha256:
+            self.expected = self.raw_expected.split(":", 1)[1].rstrip("=")
+        else:
+            self.expected = self.raw_expected.lower().replace(":", "")
 
     def missing_host_key(
         self,
@@ -69,11 +73,15 @@ class _FingerprintVerifyPolicy(MissingHostKeyPolicy):
         key: PKey,
     ) -> None:
         """Verify host key fingerprint matches expected value."""
-        actual = key.get_fingerprint().hex()
+        if self.is_sha256:
+            digest = hashlib.sha256(key.asbytes()).digest()
+            actual = base64.b64encode(digest).decode("ascii").rstrip("=")
+        else:
+            actual = key.get_fingerprint().hex()
         if actual != self.expected:
             raise paramiko.SSHException(
                 f"Host key fingerprint mismatch for {hostname}: "
-                f"expected {self.expected}, got {actual}"
+                f"expected {self.raw_expected}, got {actual}"
             )
         logger.info(
             "ssh_host_key_verified",
@@ -195,10 +203,13 @@ class SSHLogCollector:
 
         try:
             client = self._connect()
+            last_file_error: Optional[SSHCollectionError] = None
+            any_succeeded = False
             try:
                 for path in log_paths:
                     try:
                         lines = self._read_log_file(client, path, max_lines)
+                        any_succeeded = True
                         if lines:
                             parsed = self._parser.parse_syslog_lines(lines)
                             entries.extend(parsed)
@@ -209,6 +220,7 @@ class SSHLogCollector:
                                 entries_parsed=len(parsed),
                             )
                     except SSHCollectionError as e:
+                        last_file_error = e
                         # Log file may not exist on this device type
                         logger.debug(
                             "ssh_log_file_skipped",
@@ -217,6 +229,9 @@ class SSHLogCollector:
                         )
             finally:
                 client.close()
+
+            if not any_succeeded and last_file_error is not None:
+                raise last_file_error
 
         except SSHCollectionError:
             raise
@@ -253,6 +268,10 @@ class SSHLogCollector:
             SSHCollectionError: Connection failed.
         """
         client = paramiko.SSHClient()
+        try:
+            client.load_system_host_keys()
+        except Exception:
+            pass
 
         # Use custom policy that logs warnings instead of blindly accepting
         # For strict validation, user can provide host_key_fingerprint
@@ -339,7 +358,8 @@ class SSHLogCollector:
         Raises:
             SSHCollectionError: Command execution failed or timed out.
         """
-        command = f"tail -n {max_lines} {path} 2>/dev/null"
+        safe_lines = max(1, int(max_lines))
+        command = f"tail -n {safe_lines} {shlex.quote(path)}"
 
         try:
             # Use exec_command with explicit timeout via channel
@@ -351,10 +371,10 @@ class SSHLogCollector:
 
             try:
                 output = stdout.read().decode("utf-8", errors="replace")
+                error_output = stderr.read().decode("utf-8", errors="replace")
                 exit_status = channel.recv_exit_status()
 
                 if exit_status != 0:
-                    error_output = stderr.read().decode("utf-8", errors="replace")
                     raise SSHCollectionError(
                         message=f"Command failed with exit {exit_status}: {error_output}",
                         host=self.host,
@@ -362,7 +382,7 @@ class SSHLogCollector:
 
                 return output
 
-            except TimeoutError:
+            except (TimeoutError, socket.timeout):
                 raise SSHCollectionError(
                     message=f"Command timed out after {self.timeout}s: {command}",
                     host=self.host,

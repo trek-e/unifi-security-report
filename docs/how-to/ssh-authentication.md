@@ -1,50 +1,57 @@
 # How to configure SSH for IPS data collection
 
-If you are using a UDM Pro or similar device, the UniFi Network API does not expose IPS/threat events. To collect this data, the scanner must SSH into the device and query MongoDB directly.
-
-This guide describes how to set up SSH key-based authentication.
+This guide shows you how to configure SSH key-based authentication and host-key fingerprint verification for log and database IPS collection (PostgreSQL on UniFi Network 11+, MongoDB on UniFi Network `<= 10.x`). See [About IPS/IDS Data Collection](../explanation/ips-collection.md) for why SSH fallback is used.
 
 ## Step 1: Generate an SSH Key Pair
 
-If you don't already have an SSH key pair, generate one on your host machine (or the machine running the scanner).
+On the host running the scanner:
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/unifi_key
 ```
 
-## Step 2: Copy the Public Key to your UniFi Device
+## Step 2: Install the Public Key on the UniFi Device
 
-You must add the contents of your **public** key (`.pub`) to the `authorized_keys` file on your UniFi device.
+Copy the `.pub` file to `root@<controller-ip>:~/.ssh/authorized_keys`:
 
 ```bash
-# Replace 192.168.1.1 with your actual UniFi IP
 cat ~/.ssh/unifi_key.pub | ssh root@192.168.1.1 "cat >> ~/.ssh/authorized_keys"
 ```
 
-## Step 3: Configure the Scanner
+## Step 3: Capture the SSH Host Key Fingerprint (Recommended)
 
-Update your environment variables or YAML configuration to enable SSH and point to your private key.
+Retrieve the SHA-256 fingerprint of your UniFi device so strict host-key verification can reject MITM connections:
 
-### Using Environment Variables
+```bash
+ssh-keyscan -t ed25519 192.168.1.1 2>/dev/null | ssh-keygen -lf -
+```
+
+Copy the `SHA256:...` token from the output.
+
+## Step 4: Configure the Scanner
+
+- **Using environment variables**:
 
 ```bash
 export UNIFI_SSH_ENABLED="true"
 export UNIFI_SSH_KEY_PATH="~/.ssh/unifi_key"
+export UNIFI_SSH_HOST_KEY_FINGERPRINT="SHA256:your-fingerprint-here"
 ```
 
-### Using YAML Configuration
+- **Using YAML (`CONFIG_PATH`)**:
 
 ```yaml
-unifi_ssh_enabled: "true"
-unifi_ssh_key_path: "/path/to/your/unifi_key"
+ssh_enabled: true
+ssh_key_path: "/path/to/unifi_key"
+ssh_host_key_fingerprint: "SHA256:your-fingerprint-here"
 ```
 
-## Verification
+## Verify SSH Collection
 
-Run the scanner with debug logging enabled to verify the SSH connection:
+Run a single cycle with debug logging:
 
 ```bash
-UNIFI_LOG_LEVEL=DEBUG UNIFI_SSH_ENABLED=true unifi-scanner
+UNIFI_LOG_LEVEL=DEBUG unifi-scanner --run-once
 ```
 
-Look for logs indicating successful SSH connection and MongoDB queries.
+Check the output for `ssh_host_key_verified` and `postgres_ips_collection_complete` (port `5434` on UniFi Network 11+) or `mongo_ips_collection_complete` (port `27117` on UniFi Network `<= 10.x`). See the [Configuration Reference](../reference/configuration.md) for all SSH options.

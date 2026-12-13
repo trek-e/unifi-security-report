@@ -1,10 +1,14 @@
 """Base rule definitions and registry for analysis engine."""
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Pattern
 import re
+from typing import TYPE_CHECKING, Dict, List, Optional, Pattern
 
 from unifi_scanner.models.enums import Category, Severity
+
+if TYPE_CHECKING:
+    from unifi_scanner.models.finding import Finding
+    from unifi_scanner.models.log_entry import LogEntry
 
 
 @dataclass
@@ -33,9 +37,9 @@ class Rule:
     title_template: str
     description_template: str
     remediation_template: Optional[str] = None
-    pattern: Optional[Pattern] = field(default=None, repr=False)
+    pattern: Optional[Pattern[str]] = field(default=None, repr=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Compile pattern string to regex if needed."""
         if isinstance(self.pattern, str):
             self.pattern = re.compile(self.pattern)
@@ -74,7 +78,11 @@ class StatefulRule(Rule):
         Returns:
             A Finding if the stateful condition is met, otherwise None.
         """
-        ...
+        return None
+
+    def finalize(self) -> List["Finding"]:
+        """Emit any aggregated findings after all entries are processed."""
+        return []
 
 
 class RuleRegistry:
@@ -84,7 +92,7 @@ class RuleRegistry:
     multiple rules per event_type and unknown event handling.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._rules: List[Rule] = []
         # Index: event_type -> list of rules that handle it
         self._index: Dict[str, List[Rule]] = {}
@@ -112,18 +120,36 @@ class RuleRegistry:
         """
         return self._index.get(event_type, [])
 
-    def find_matching_rule(self, event_type: str, message: str) -> Optional[Rule]:
-        """Find the first rule that matches event_type and message.
+    def find_matching_rule(
+        self,
+        event_type: str,
+        message: str,
+        include_stateful: bool = True,
+    ) -> Optional[Rule]:
+        """Find the best rule that matches event_type and message.
+
+        Pattern-specific rules are evaluated before catch-all rules so
+        specialized rules (e.g., DFS radar) are not shadowed.
 
         Args:
             event_type: The event_type from LogEntry
             message: The message from LogEntry
+            include_stateful: Whether to consider StatefulRule instances
 
         Returns:
             First matching Rule, or None if no match
         """
-        for rule in self.get_rules(event_type):
-            if rule.matches(event_type, message):
+        candidates = [
+            rule
+            for rule in self.get_rules(event_type)
+            if include_stateful or not isinstance(rule, StatefulRule)
+        ]
+        # Evaluate pattern-specific rules before catch-all rules
+        for rule in candidates:
+            if rule.pattern is not None and rule.matches(event_type, message):
+                return rule
+        for rule in candidates:
+            if rule.pattern is None and rule.matches(event_type, message):
                 return rule
         return None
 

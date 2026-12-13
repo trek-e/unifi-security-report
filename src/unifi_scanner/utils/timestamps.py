@@ -1,7 +1,7 @@
 """Timestamp normalization utilities for UniFi log data."""
 
 from datetime import datetime, timezone
-from typing import Any, Union
+from typing import Any
 
 from dateutil import parser as dateutil_parser
 
@@ -33,6 +33,8 @@ def normalize_timestamp(
         >>> normalize_timestamp("2024-01-12T20:00:00Z")
         datetime.datetime(2024, 1, 12, 20, 0, tzinfo=datetime.timezone.utc)
     """
+    if isinstance(value, bool):
+        raise ValueError(f"Cannot parse timestamp: {value!r} (type: bool)")
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, (int, float)):

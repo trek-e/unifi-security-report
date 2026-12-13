@@ -10,6 +10,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from .signature_parser import is_action_blocked, parse_signature_category
+from unifi_scanner.utils.timestamps import normalize_timestamp
 
 # Cybersecure (Proofpoint ET PRO) signature ID range
 # ET PRO signatures are in the 2800000-2899999 range
@@ -81,7 +82,7 @@ class IPSEvent(BaseModel):
             IPSEvent instance with parsed fields
         """
         # Handle nested alert structure - check for inner_alert first
-        alert = event.get("inner_alert", event)
+        alert = event.get("inner_alert") or event
 
         # Extract signature info from the appropriate location
         signature = alert.get("signature", "")
@@ -90,16 +91,15 @@ class IPSEvent(BaseModel):
         severity = alert.get("severity", 3)
         action = alert.get("action", "allowed")
 
-        # Parse timestamp - UniFi uses milliseconds
-        timestamp_value = event.get("timestamp", 0)
-        if isinstance(timestamp_value, int) and timestamp_value > 1000000000000:
-            # Milliseconds - convert to seconds
-            timestamp = datetime.fromtimestamp(timestamp_value / 1000, tz=timezone.utc)
-        elif isinstance(timestamp_value, int):
-            # Already seconds
-            timestamp = datetime.fromtimestamp(timestamp_value, tz=timezone.utc)
-        elif isinstance(timestamp_value, datetime):
-            timestamp = timestamp_value
+        # Parse timestamp - UniFi uses milliseconds (or seconds/ISO string)
+        timestamp_value = event.get("timestamp")
+        if timestamp_value is None:
+            timestamp_value = event.get("time")
+        if timestamp_value is not None:
+            try:
+                timestamp = normalize_timestamp(timestamp_value)
+            except (ValueError, TypeError, OverflowError, OSError):
+                timestamp = datetime.now(timezone.utc)
         else:
             timestamp = datetime.now(timezone.utc)
 
@@ -183,4 +183,48 @@ class IPSEvent(BaseModel):
             action=alert.get("action", "blocked"),
             category_friendly=category_friendly,
             is_blocked=True,  # MongoDB alerts are always blocked threats
+        )
+
+    @classmethod
+    def from_postgres_alert(cls, alert: dict[str, Any]) -> "IPSEvent":
+        """Factory for creating IPSEvent from UniFi 11+ PostgreSQL THREAT% alert."""
+        timestamp_value = alert.get("timestamp")
+        if timestamp_value is not None:
+            try:
+                timestamp = normalize_timestamp(timestamp_value)
+            except (ValueError, TypeError, OverflowError, OSError):
+                timestamp = datetime.now(timezone.utc)
+        else:
+            timestamp = datetime.now(timezone.utc)
+
+        src_ip = alert.get("src_ip") or "unknown"
+        dest_ip = alert.get("dest_ip") or ""
+        action = str(alert.get("action") or "blocked")
+        blocked = is_action_blocked(action)
+        raw_sig = str(alert.get("signature") or "")
+        is_generic = not raw_sig or raw_sig.startswith(("Blocked Threat (", "Detected Threat ("))
+
+        if not is_generic:
+            signature = raw_sig
+            _, category_friendly, _ = parse_signature_category(signature)
+        else:
+            verb = "Blocked" if blocked else "Detected"
+            signature = f"{verb} Threat from {src_ip}"
+            category_friendly = f"{verb}: {src_ip} → {dest_ip}" if dest_ip else f"{verb}: {src_ip}"
+
+        return cls(
+            id=str(alert.get("_id") or ""),
+            timestamp=timestamp,
+            src_ip=src_ip,
+            src_port=alert.get("src_port"),
+            dest_ip=dest_ip,
+            dest_port=alert.get("dest_port"),
+            proto=str(alert.get("proto") or ""),
+            signature=signature,
+            signature_id=int(alert.get("signature_id") or 0),
+            category_raw=str(alert.get("category_raw") or action),
+            severity=int(alert.get("severity") or 2),
+            action=action,
+            category_friendly=category_friendly,
+            is_blocked=blocked,
         )

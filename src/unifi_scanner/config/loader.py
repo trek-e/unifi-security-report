@@ -23,6 +23,15 @@ class ConfigurationError(Exception):
 # Thread-safe global config storage
 _config: Optional[UnifiSettings] = None
 _config_lock = threading.Lock()
+_SECRET_FIELD_NAMES = {
+    "password",
+    "api_key",
+    "ssh_password",
+    "ssh_key_passphrase",
+    "smtp_password",
+    "cloudflare_api_token",
+}
+_injected_secret_env_keys: set[str] = set()
 
 
 def resolve_file_secrets() -> Dict[str, str]:
@@ -47,7 +56,7 @@ def resolve_file_secrets() -> Dict[str, str]:
             try:
                 path = Path(filepath)
                 if path.exists():
-                    content = path.read_text().strip()
+                    content = path.read_text(encoding="utf-8").rstrip("\r\n")
                     secrets[base_name] = content
                 else:
                     # Log warning but don't fail - let validation catch missing password
@@ -98,6 +107,8 @@ def load_yaml_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         raise ConfigurationError(f"Invalid YAML in configuration file {path}: {e}")
     except PermissionError:
         raise ConfigurationError(f"Cannot read configuration file {path}: permission denied")
+    except OSError as e:
+        raise ConfigurationError(f"Cannot read configuration file {path}: {e}")
 
 
 def format_validation_errors(errors: List[Dict[str, Any]]) -> List[str]:
@@ -116,7 +127,9 @@ def format_validation_errors(errors: List[Dict[str, Any]]) -> List[str]:
             hint = f"Set UNIFI_{loc.upper()} environment variable or add '{loc}:' to config file."
             messages.append(f"Configuration error: '{loc}' is required. {hint}")
         elif input_val is not None:
-            messages.append(f"Configuration error: '{loc}' {msg}, got: {input_val}")
+            is_secret = any(part in _SECRET_FIELD_NAMES for part in error.get("loc", []))
+            display_val = "***REDACTED***" if is_secret else input_val
+            messages.append(f"Configuration error: '{loc}' {msg}, got: {display_val}")
         else:
             messages.append(f"Configuration error: '{loc}' {msg}")
 
@@ -152,19 +165,20 @@ def load_config(config_path: Optional[str] = None) -> UnifiSettings:
     # The actual loading happens in the pydantic settings source
     _ = load_yaml_config()
 
-    # Resolve Docker secrets and apply to environment
+    # Resolve Docker secrets and apply to environment (tracking injected keys for reload)
     secrets = resolve_file_secrets()
     for key, value in secrets.items():
         env_key = f"UNIFI_{key}"
-        if env_key not in os.environ:
+        if env_key not in os.environ or env_key in _injected_secret_env_keys:
             os.environ[env_key] = value
+            _injected_secret_env_keys.add(env_key)
 
     # Create settings - pydantic-settings handles source precedence
     try:
-        _config = UnifiSettings()
+        new_config = UnifiSettings()
         with _config_lock:
-            pass  # Config already set above
-        return _config
+            _config = new_config
+        return new_config
     except ValidationError as e:
         # Format all errors at once for fail-fast behavior
         error_messages = format_validation_errors(e.errors())
@@ -189,14 +203,30 @@ def get_config() -> UnifiSettings:
 
 
 def reload_config() -> UnifiSettings:
-    """Reload configuration from disk.
+    """Reload configuration from disk atomically.
 
-    Used by SIGHUP handler for hot reload.
+    Used by SIGHUP handler for hot reload. Validates the new configuration
+    before replacing the active config and raises ConfigurationError instead
+    of exiting the process on invalid input.
 
     Returns:
         New UnifiSettings instance.
     """
     global _config
+    _ = load_yaml_config()
+    secrets = resolve_file_secrets()
+    for key, value in secrets.items():
+        env_key = f"UNIFI_{key}"
+        if env_key not in os.environ or env_key in _injected_secret_env_keys:
+            os.environ[env_key] = value
+            _injected_secret_env_keys.add(env_key)
+
+    try:
+        new_config = UnifiSettings()
+    except ValidationError as e:
+        error_messages = format_validation_errors(e.errors())
+        raise ConfigurationError("; ".join(error_messages)) from e
+
     with _config_lock:
-        _config = None
-    return load_config()
+        _config = new_config
+    return new_config

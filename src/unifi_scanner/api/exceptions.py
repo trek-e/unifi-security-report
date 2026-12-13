@@ -153,3 +153,21 @@ class MultipleSitesError(UnifiAPIError):
         )
         hint = "Set UNIFI_SITE environment variable or 'site' in config file."
         super().__init__(message=message, hint=hint)
+
+
+class RateLimitError(UnifiAPIError):
+    """Rate limit exceeded (HTTP 429) on UniFi API."""
+
+    exit_code: int = 1
+
+    def __init__(
+        self,
+        message: str = "UniFi API rate limit exceeded",
+        retry_after: Optional[float] = None,
+        hint: Optional[str] = None,
+    ) -> None:
+        self.retry_after = retry_after
+        if hint is None:
+            wait_hint = f" Retry after {retry_after:.0f}s." if retry_after else ""
+            hint = f"UniFi Cloud Connector allows up to 100 requests/minute per console.{wait_hint}"
+        super().__init__(message=message, hint=hint)

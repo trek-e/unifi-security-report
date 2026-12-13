@@ -13,7 +13,7 @@ PERFORMANCE_RULES: List[Rule] = [
     # MEDIUM: Wireless interference detected
     Rule(
         name="ap_interference",
-        event_types=["EVT_AP_Interference", "EVT_AP_RADAR_DETECTED"],
+        event_types=["EVT_AP_Interference"],
         category=Category.PERFORMANCE,
         severity=Severity.MEDIUM,
         title_template="[Performance] Wireless interference detected on {device_name}",

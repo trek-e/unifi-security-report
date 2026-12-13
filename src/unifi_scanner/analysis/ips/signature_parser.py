@@ -7,8 +7,8 @@ and description. Handles both ET rulesets and non-ET signatures.
 import re
 from typing import Tuple
 
-# ET signature format: "ET <CATEGORY> <description>"
-ET_SIGNATURE_PATTERN = re.compile(r"^ET\s+(\w+)\s+(.+)$", re.IGNORECASE)
+# ET signature format: "ET <CATEGORY> <description>" or "ETPRO <CATEGORY> <description>"
+ET_SIGNATURE_PATTERN = re.compile(r"^ET(?:\s*PRO)?\s+(\w+)\s+(.+)$", re.IGNORECASE)
 
 # Category mapping to user-friendly names (per CONTEXT.md decisions)
 ET_CATEGORY_FRIENDLY_NAMES: dict[str, str] = {

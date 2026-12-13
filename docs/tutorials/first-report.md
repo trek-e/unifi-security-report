@@ -1,53 +1,49 @@
 # Your First Security Report
 
-This tutorial walks you through the process of setting up the UniFi Security Report and generating your very first report from scratch.
-
-## Goal
-
-By the end of this tutorial, you will have a running instance of the scanner and a human-readable HTML report in your inbox or local directory.
+In this tutorial, we will deploy UniFi Security Report with Docker Compose, verify the connection to a UniFi Controller, and generate our first HTML security report.
 
 ## Prerequisites
 
-- A UniFi Controller (UDM, UCG, Cloud Key, or self-hosted).
-- Admin credentials for the controller.
-- Docker installed on your machine.
+- Docker and Docker Compose installed.
+- A UniFi Controller (UDM, UCG, Cloud Key, or self-hosted) reachable on your network.
+- A local admin username and password on that controller.
 
-## Step 1: Prepare the Environment
+## Step 1: Create the Project Directory and Secret File
 
-First, create a directory for your project and set up the necessary secrets.
-
-```bash
-mkdir unifi-report-project
-cd unifi-report-project
-mkdir secrets
-```
-
-Create a file for your UniFi password:
+Create a working directory with `secrets/` and `reports/` subdirectories:
 
 ```bash
-echo "your-admin-password" > secrets/unifi_password.txt
+mkdir -p unifi-report-tutorial/secrets unifi-report-tutorial/reports
+cd unifi-report-tutorial
 ```
 
-## Step 2: Create the Configuration
+Save your UniFi local admin password into `secrets/unifi_password.txt` (replace `your-admin-password` with your actual password):
 
-Create a `.env` file to tell the scanner how to connect to your network.
+```bash
+printf '%s\n' 'your-admin-password' > secrets/unifi_password.txt
+chmod 600 secrets/unifi_password.txt
+```
+
+Notice we store the password in a separate file rather than plaintext `.env` so Docker can mount it as a secret.
+
+## Step 2: Write `.env` and `docker-compose.yml`
+
+Create `.env` pointing to your controller and enabling file output in `/app/reports`:
 
 ```bash
 cat > .env << 'ENVEOF'
 UNIFI_HOST=192.168.1.1
 UNIFI_USERNAME=admin
-UNIFI_PASSWORD_FILE=/run/secrets/unifi_password
+UNIFI_PASSWORD_FILE=/run/secrets/unifi_password.txt
 UNIFI_VERIFY_SSL=false
 UNIFI_FILE_ENABLED=true
-UNIFI_FILE_OUTPUT_DIR=./reports
+UNIFI_FILE_OUTPUT_DIR=/app/reports
 ENVEOF
 ```
 
-*Note: If running locally (not in Docker), use `UNIFI_PASSWORD=your-password` instead of `UNIFI_PASSWORD_FILE`.*
+We set `UNIFI_VERIFY_SSL=false` here because most local UniFi controllers use a self-signed certificate ([Configuration Reference](../reference/configuration.md)).
 
-## Step 3: Launch the Scanner
-
-If you are using Docker Compose, create a `docker-compose.yml` file:
+Create `docker-compose.yml`:
 
 ```yaml
 services:
@@ -55,32 +51,53 @@ services:
     image: ghcr.io/trek-e/unifi-security-report:latest
     env_file: .env
     volumes:
-      - ./secrets:/run/secrets
+      - ./secrets:/run/secrets:ro
       - ./reports:/app/reports
 ```
 
-Then, start the container:
+## Step 3: Verify the Connection
+
+Run the built-in `--test` command to confirm the container can reach and authenticate with your controller:
 
 ```bash
-docker-compose up -d
+docker compose run --rm unifi-scanner --test
 ```
 
-## Step 4: View Your Report
+You should see output ending with:
 
-Wait a few minutes for the first scan to complete. Once finished, check the `reports/` directory:
+```text
+Site: default
+Configuration and connection: OK
+```
+
+## Step 4: Generate Your First Report
+
+Run a single report cycle immediately using `--run-once`:
 
 ```bash
-ls ./reports
+docker compose run --rm unifi-scanner --run-once
 ```
 
-Open the generated `.html` file in your web browser to see your security summary.
+Check the `reports/` directory:
 
-## Troubleshooting
+```bash
+ls -la ./reports
+```
 
-- **Connection Errors**: Ensure the `UNIFI_HOST` is reachable from your Docker container.
-- **Empty Reports**: Check if your user has sufficient permissions in the UniFi Controller.
-- **SSL Errors**: If you are using a self-signed certificate, ensure `UNIFI_VERIFY_SSL` is set to `false`.
+You will see an HTML report, a plain-text report, and a `.last_run.json` state file:
 
-## Summary
+```text
+.last_run.json
+unifi-report-2026-12-12-2015.html
+unifi-report-2026-12-12-2015.txt
+```
 
-Congratulations! You have successfully deployed the UniFi Security Report. You can now leave it running to receive scheduled reports automatically.
+Open the `.html` file in a web browser to inspect your security summary, executive counts, and remediation steps.
+
+## Next Steps
+
+You now have a working UniFi Security Report setup. From here, you can:
+
+- Run on a daily schedule with [How to run with Docker Compose](../how-to/docker-setup.md).
+- Connect using a UniFi Network 11 API key with [How to connect to UniFi Network 11 with an API key](../how-to/unifi-v11-api.md).
+- Read [About the Architecture](../explanation/architecture.md) to see how log collection and analysis work together.

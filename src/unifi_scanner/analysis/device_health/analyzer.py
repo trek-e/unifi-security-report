@@ -149,6 +149,18 @@ class DeviceHealthAnalyzer:
                 else:
                     device_warnings.append(uptime_finding)
 
+            for v11_finding in (
+                self._check_device_state(device),
+                self._check_poe_limited(device),
+                self._check_radio_tx_retries(device),
+                self._check_device_supported(device),
+            ):
+                if v11_finding:
+                    if v11_finding.severity == Severity.SEVERE:
+                        device_critical.append(v11_finding)
+                    else:
+                        device_warnings.append(v11_finding)
+
             # Aggregate findings
             critical_findings.extend(device_critical)
             warning_findings.extend(device_warnings)
@@ -387,3 +399,126 @@ class DeviceHealthAnalyzer:
             )
 
         return None
+
+    def _check_device_state(self, device: DeviceStats) -> Optional[DeviceHealthFinding]:
+        """Check UniFi v11 device state (OFFLINE, ISOLATED, U5G_INCORRECT_TOPOLOGY, etc.)."""
+        if not device.state:
+            return None
+        state = device.state.upper()
+        if state in ("OFFLINE", "CONNECTION_INTERRUPTED", "ISOLATED"):
+            return DeviceHealthFinding(
+                device_mac=device.mac,
+                device_name=device.name,
+                severity=Severity.SEVERE,
+                category="state",
+                title=f"Device {state.replace('_', ' ').title()}",
+                description=f"Device {device.name} is reporting state '{state}'.",
+                current_value=1.0,
+                threshold_value=0.0,
+                remediation=(
+                    "1. Verify power and physical Ethernet/uplink cabling to the device\n"
+                    "2. Check upstream switch PoE budget and port status\n"
+                    "3. If wireless meshed (ISOLATED), check parent AP signal and channel"
+                ),
+            )
+        if state == "U5G_INCORRECT_TOPOLOGY":
+            return DeviceHealthFinding(
+                device_mac=device.mac,
+                device_name=device.name,
+                severity=Severity.MEDIUM,
+                category="state",
+                title="5G/Cellular Topology Warning",
+                description=f"Device {device.name} is reporting state 'U5G_INCORRECT_TOPOLOGY'.",
+                current_value=1.0,
+                threshold_value=0.0,
+                remediation=(
+                    "Check WAN/5G failover port cabling and UniFi Network topology placement."
+                ),
+            )
+        return None
+
+    def _check_poe_limited(self, device: DeviceStats) -> Optional[DeviceHealthFinding]:
+        """Check for PoE ports in LIMITED power state."""
+        if not device.poe_limited_ports:
+            return None
+        ports_str = ", ".join(str(p) for p in device.poe_limited_ports)
+        return DeviceHealthFinding(
+            device_mac=device.mac,
+            device_name=device.name,
+            severity=Severity.MEDIUM,
+            category="poe",
+            title="PoE Power Limited on Switch Ports",
+            description=(
+                f"Switch {device.name} has PoE power limited on port(s): {ports_str}."
+            ),
+            current_value=float(len(device.poe_limited_ports)),
+            threshold_value=0.0,
+            remediation=(
+                "1. Check total PoE power budget consumption on the switch\n"
+                "2. Verify connected devices do not exceed 802.3af/at/bt port limits\n"
+                "3. Move high-draw PoE devices to a switch with higher PoE budget"
+            ),
+        )
+
+    def _check_radio_tx_retries(self, device: DeviceStats) -> Optional[DeviceHealthFinding]:
+        """Check wireless radio TX retry percentage from v11 latest statistics."""
+        if device.max_radio_tx_retries_pct is None:
+            return None
+        pct = device.max_radio_tx_retries_pct
+        if pct > self._thresholds.tx_retries_critical:
+            return DeviceHealthFinding(
+                device_mac=device.mac,
+                device_name=device.name,
+                severity=Severity.SEVERE,
+                category="wireless",
+                title="Critical Radio TX Retries",
+                description=(
+                    f"Access point {device.name} radio TX retries reached {pct:.1f}% "
+                    f"(threshold: {self._thresholds.tx_retries_critical:.0f}%)."
+                ),
+                current_value=pct,
+                threshold_value=self._thresholds.tx_retries_critical,
+                remediation=(
+                    "1. Run an RF scan and move to a cleaner channel\n"
+                    "2. Check for co-channel interference or overly high AP transmit power\n"
+                    "3. Check for distant clients with poor RSSI dragging down airtime"
+                ),
+            )
+        if pct > self._thresholds.tx_retries_warning:
+            return DeviceHealthFinding(
+                device_mac=device.mac,
+                device_name=device.name,
+                severity=Severity.MEDIUM,
+                category="wireless",
+                title="Elevated Radio TX Retries",
+                description=(
+                    f"Access point {device.name} radio TX retries are elevated at {pct:.1f}% "
+                    f"(threshold: {self._thresholds.tx_retries_warning:.0f}%)."
+                ),
+                current_value=pct,
+                threshold_value=self._thresholds.tx_retries_warning,
+                remediation=(
+                    "Monitor RF interference and consider adjusting channel width or transmit power."
+                ),
+            )
+        return None
+
+    def _check_device_supported(self, device: DeviceStats) -> Optional[DeviceHealthFinding]:
+        """Warn if UniFi reports the hardware model as unsupported/EOL."""
+        if device.supported is not False:
+            return None
+        return DeviceHealthFinding(
+            device_mac=device.mac,
+            device_name=device.name,
+            severity=Severity.MEDIUM,
+            category="lifecycle",
+            title="Unsupported / End-of-Life Device",
+            description=(
+                f"Device {device.name} ({device.model}) is marked as unsupported in UniFi Network."
+            ),
+            current_value=1.0,
+            threshold_value=0.0,
+            remediation=(
+                "Plan hardware replacement; unsupported devices no longer receive security firmware updates."
+            ),
+        )

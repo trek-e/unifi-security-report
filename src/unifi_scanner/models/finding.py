@@ -68,11 +68,13 @@ class Finding(BaseModel):
             log_id: UUID of the LogEntry that triggered this occurrence
             timestamp: When the occurrence was detected
         """
-        self.occurrence_count += 1
-        if timestamp > self.last_seen:
-            self.last_seen = timestamp
         if log_id not in self.source_log_ids:
             self.source_log_ids.append(log_id)
+            self.occurrence_count += 1
+        if timestamp < self.first_seen:
+            self.first_seen = timestamp
+        if timestamp > self.last_seen:
+            self.last_seen = timestamp
 
     @property
     def is_actionable(self) -> bool:

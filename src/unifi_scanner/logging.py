@@ -30,16 +30,18 @@ def configure_logging(
 
     if log_format == "json":
         # Production: JSON output
+        renderer: structlog.typing.Processor = structlog.processors.JSONRenderer()
         processors: List[structlog.typing.Processor] = [
             *shared_processors,
             structlog.processors.dict_tracebacks,
-            structlog.processors.JSONRenderer(),
+            renderer,
         ]
     else:
         # Development: colored console output
+        renderer = structlog.dev.ConsoleRenderer(colors=True)
         processors = [
             *shared_processors,
-            structlog.dev.ConsoleRenderer(colors=True),
+            renderer,
         ]
 
     structlog.configure(
@@ -52,14 +54,20 @@ def configure_logging(
         cache_logger_on_first_use=True,
     )
 
-    # Configure stdlib logging to route through structlog
-    logging.basicConfig(
-        format="%(message)s",
-        stream=sys.stdout,
-        level=getattr(logging, log_level.upper(), logging.INFO),
+    # Route stdlib logging (httpx, apscheduler, etc.) through structlog formatter
+    formatter = structlog.stdlib.ProcessorFormatter(
+        processor=renderer,
+        foreign_pre_chain=shared_processors,
     )
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(formatter)
+    root_logger = logging.getLogger()
+    root_logger.handlers.clear()
+    root_logger.addHandler(handler)
+    root_logger.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-def get_logger() -> structlog.stdlib.BoundLogger:
+def get_logger() -> structlog.typing.FilteringBoundLogger:
     """Get a configured structlog logger instance."""
-    return structlog.get_logger()
+    return structlog.get_logger()  # type: ignore[no-any-return]

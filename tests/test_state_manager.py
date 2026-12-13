@@ -168,9 +168,9 @@ class TestStateManagerWrite:
         manager.write_last_run(timestamp, report_count=1)
         original_content = (temp_state_dir / ".last_run.json").read_text()
 
-        # Mock shutil.move to fail
-        with patch("unifi_scanner.state.manager.shutil.move") as mock_move:
-            mock_move.side_effect = OSError("Simulated failure")
+        # Mock os.replace to fail
+        with patch("unifi_scanner.state.manager.os.replace") as mock_replace:
+            mock_replace.side_effect = OSError("Simulated failure")
 
             with pytest.raises(OSError, match="Simulated failure"):
                 manager.write_last_run(timestamp, report_count=999)

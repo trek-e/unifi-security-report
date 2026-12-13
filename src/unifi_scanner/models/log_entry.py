@@ -1,7 +1,7 @@
 """LogEntry model for normalized UniFi log data."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from uuid import UUID, uuid4
 
@@ -20,7 +20,7 @@ MAC_PATTERN = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
 # Regex for syslog format: "Jan 24 10:30:15 hostname program[pid]: message"
 SYSLOG_PATTERN = re.compile(
     r"^(?P<month>\w{3})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
-    r"(?P<hostname>\S+)\s+(?P<program>[^\[]+)(?:\[(?P<pid>\d+)\])?"
+    r"(?P<hostname>\S+)\s+(?P<program>[^\[:\s]+)(?:\[(?P<pid>\d+)\])?"
     r":\s*(?P<message>.*)$"
 )
 
@@ -62,7 +62,7 @@ class LogEntry(BaseModel):
         """Convert various timestamp formats to UTC datetime."""
         try:
             return normalize_timestamp(v)
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError, OSError) as e:
             logger.warning(
                 "timestamp_parse_failed",
                 value=repr(v)[:100],
@@ -112,8 +112,12 @@ class LogEntry(BaseModel):
         Returns:
             LogEntry instance with extracted fields
         """
-        # Extract timestamp - UniFi uses 'time' field with milliseconds
-        timestamp = event_data.get("time") or event_data.get("datetime")
+        # Extract timestamp - UniFi uses 'time', 'datetime', or 'timestamp'
+        timestamp = event_data.get("time")
+        if timestamp is None:
+            timestamp = event_data.get("datetime")
+        if timestamp is None:
+            timestamp = event_data.get("timestamp")
 
         # Extract device MAC - check multiple possible fields
         device_mac = (
@@ -143,7 +147,7 @@ class LogEntry(BaseModel):
             device_mac=device_mac,
             device_name=device_name,
             event_type=event_data.get("key"),
-            message=event_data.get("msg", ""),
+            message=event_data.get("msg") or "",
             raw_data=event_data,
             metadata=metadata,
         )
@@ -169,9 +173,12 @@ class LogEntry(BaseModel):
 
         groups = match.groupdict()
 
-        # Parse timestamp (syslog omits year, use current year)
-        current_year = datetime.now().year
-        timestamp_str = f"{groups['month']} {groups['day']} {current_year} {groups['time']}"
+        # Parse timestamp (syslog omits year, use current year with rollover check)
+        now_utc = datetime.now(timezone.utc)
+        timestamp_str = f"{groups['month']} {groups['day']} {now_utc.year} {groups['time']}"
+        parsed_ts = normalize_timestamp(timestamp_str)
+        if parsed_ts > now_utc + timedelta(days=1):
+            parsed_ts = parsed_ts.replace(year=now_utc.year - 1)
 
         # Build metadata
         metadata: Dict[str, Any] = {
@@ -182,7 +189,7 @@ class LogEntry(BaseModel):
             metadata["pid"] = int(groups["pid"])
 
         return cls(
-            timestamp=timestamp_str,
+            timestamp=parsed_ts,
             source=LogSource.SYSLOG,
             device_name=groups["hostname"],
             event_type=f"SYSLOG_{groups['program'].strip().upper()}",

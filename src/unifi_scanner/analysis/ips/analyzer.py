@@ -231,8 +231,11 @@ class IPSAnalyzer:
             event_list = data["events"]
             first_event = event_list[0]
 
-            # Parse signature for friendly category name
-            _, friendly_name, _ = parse_signature_category(signature)
+            # Parse signature for ET category and friendly category name
+            et_category, friendly_name, _ = parse_signature_category(signature)
+            effective_category = (
+                et_category if et_category != "UNKNOWN" else first_event.category_raw
+            )
 
             # Use category_friendly from event if available, else from parser
             if first_event.category_friendly:
@@ -250,14 +253,16 @@ class IPSAnalyzer:
             min_severity_int = min(e.severity for e in event_list)
             max_severity = _int_severity_to_enum(min_severity_int)
 
+            sorted_source_ips = sorted(data["source_ips"])
+
             # Get remediation guidance for this threat
             remediation_context = {
-                "src_ip": list(data["source_ips"])[0] if data["source_ips"] else "[unknown]",
+                "src_ip": sorted_source_ips[0] if sorted_source_ips else "[unknown]",
                 "dest_ip": first_event.dest_ip,
                 "signature": signature,
             }
             remediation_text = get_remediation(
-                first_event.category_raw,
+                effective_category,
                 max_severity,
                 remediation_context,
             )
@@ -267,11 +272,11 @@ class IPSAnalyzer:
 
             summary = ThreatSummary(
                 category_friendly=friendly_name,
-                description=_get_category_description(first_event.category_raw),
+                description=_get_category_description(effective_category),
                 count=len(event_list),
                 severity=max_severity,
                 sample_signature=signature,
-                source_ips=list(data["source_ips"]),
+                source_ips=sorted_source_ips,
                 remediation=remediation_text,
                 is_cybersecure=cybersecure_count > 0,
                 cybersecure_count=cybersecure_count,

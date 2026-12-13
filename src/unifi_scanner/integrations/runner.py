@@ -214,19 +214,6 @@ class IntegrationRunner:
         """
         breaker = get_circuit_breaker(integration.name)
 
-        # Fast path: check if circuit is already open
-        if breaker.current_state == pybreaker.STATE_OPEN:
-            log.debug(
-                "integration_circuit_open",
-                integration=integration.name,
-                message="Skipping integration due to open circuit",
-            )
-            return IntegrationResult(
-                name=integration.name,
-                success=False,
-                error="circuit_open",
-            )
-
         try:
             # Use calling() context manager for proper async support
             # The context manager tracks success/failure and updates circuit state

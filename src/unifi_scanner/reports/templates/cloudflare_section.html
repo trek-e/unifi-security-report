@@ -12,7 +12,10 @@
     3. Tunnel Status (if tunnels exist, skip if none)
 #}
 
-{% if cloudflare and (cloudflare.has_waf_events or cloudflare.has_dns_analytics or cloudflare.has_tunnel_statuses) %}
+{% set cf_has_tunnels = cloudflare.has_tunnel_statuses | default(cloudflare.has_tunnels | default(false)) %}
+{% set cf_tunnels = cloudflare.tunnel_statuses | default(cloudflare.tunnels | default([])) %}
+{% set cf_errors = cloudflare.errors | default(cloudflare.collection_errors | default([])) %}
+{% if cloudflare and (cloudflare.has_waf_events or cloudflare.has_dns_analytics or cf_has_tunnels) %}
 <!-- Cloudflare Security -->
 <div style="margin-top: 30px;">
     <h2 style="color: #333333; font-size: 20px; font-weight: 600; margin: 0 0 15px 0; border-bottom: 2px solid #f38020; padding-bottom: 8px;">
@@ -59,7 +62,7 @@
         {% endfor %}
 
         {# Top Blocked IPs #}
-        {% set top_ips = cloudflare.get_top_blocked_ips(5) %}
+        {% set top_ips = cloudflare.top_blocked_ips[:5] if cloudflare.top_blocked_ips is defined else cloudflare.get_top_blocked_ips(5) %}
         {% if top_ips %}
         <div style="margin-top: 15px;">
             <h4 style="color: #495057; font-size: 14px; font-weight: 600; margin: 0 0 8px 0;">
@@ -81,7 +84,7 @@
         {% endif %}
 
         {# Top Blocked Countries #}
-        {% set top_countries = cloudflare.get_top_blocked_countries(5) %}
+        {% set top_countries = cloudflare.top_blocked_countries[:5] if cloudflare.top_blocked_countries is defined else cloudflare.get_top_blocked_countries(5) %}
         {% if top_countries %}
         <div style="margin-top: 15px;">
             <h4 style="color: #495057; font-size: 14px; font-weight: 600; margin: 0 0 8px 0;">
@@ -116,7 +119,7 @@
             <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
                 <tr>
                     <td style="text-align: center; padding: 0 10px;">
-                        <div style="font-size: 24px; font-weight: 600; color: #333333;">{{ cloudflare.total_dns_queries() | default(0) }}</div>
+                        <div style="font-size: 24px; font-weight: 600; color: #333333;">{{ (cloudflare.total_dns_queries if cloudflare.total_dns_queries is number else cloudflare.total_dns_queries()) | default(0) }}</div>
                         <div style="font-size: 12px; color: #6c757d; text-transform: uppercase;">Total Queries</div>
                     </td>
                     <td style="text-align: center; padding: 0 10px;">
@@ -185,14 +188,14 @@
     {% endif %}
 
     {# Tunnel Status Section (only if tunnels exist per CONTEXT.md) #}
-    {% if cloudflare.has_tunnel_statuses %}
+    {% if cf_has_tunnels %}
     <div style="margin-bottom: 20px;">
         <h3 style="color: #333333; font-size: 16px; font-weight: 600; margin: 0 0 12px 0;">
             Tunnel Status
         </h3>
 
         {# Down/Degraded Tunnels Warning #}
-        {% set unhealthy = cloudflare.get_unhealthy_tunnels() %}
+        {% set unhealthy = cloudflare.unhealthy_tunnels if cloudflare.unhealthy_tunnels is defined else cloudflare.get_unhealthy_tunnels() %}
         {% if unhealthy %}
         <div style="background-color: #fff3cd; border-left: 4px solid #ffc107; padding: 12px 16px; margin-bottom: 15px; border-radius: 0 4px 4px 0;">
             <p style="margin: 0; color: #856404; font-size: 14px;">
@@ -217,7 +220,7 @@
                 </tr>
             </thead>
             <tbody>
-                {% for tunnel in cloudflare.tunnel_statuses %}
+                {% for tunnel in cf_tunnels %}
                 <tr>
                     <td style="padding: 8px; border-bottom: 1px solid #e9ecef; color: #333333;">{{ tunnel.tunnel_name }}</td>
                     <td style="padding: 8px; text-align: center; border-bottom: 1px solid #e9ecef;">
@@ -242,15 +245,15 @@
     {% endif %}
 
     {# Collection errors note #}
-    {% if cloudflare.errors %}
+    {% if cf_errors %}
     <div style="margin-top: 15px; padding: 10px; background-color: #f8f9fa; border-radius: 4px;">
         <p style="margin: 0; color: #6c757d; font-size: 12px;">
             <strong>Note:</strong> Some Cloudflare data may be incomplete.
-            {% for error in cloudflare.errors[:2] %}
+            {% for error in cf_errors[:2] %}
             {{ error }}{% if not loop.last %}, {% endif %}
             {% endfor %}
-            {% if cloudflare.errors | length > 2 %}
-            and {{ cloudflare.errors | length - 2 }} more issues.
+            {% if cf_errors | length > 2 %}
+            and {{ cf_errors | length - 2 }} more issues.
             {% endif %}
         </p>
     </div>

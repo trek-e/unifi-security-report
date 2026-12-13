@@ -4,7 +4,7 @@ Tries WebSocket first (for WiFi events), then REST API, then falls back
 to SSH if API fails or returns insufficient entries.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
 
 import structlog
@@ -108,6 +108,14 @@ class LogCollector:
         Raises:
             LogCollectionError: All collection sources failed.
         """
+        since_utc: Optional[datetime] = None
+        if since_timestamp is not None:
+            since_utc = (
+                since_timestamp.replace(tzinfo=timezone.utc)
+                if since_timestamp.tzinfo is None
+                else since_timestamp.astimezone(timezone.utc)
+            )
+
         api_error: Optional[Exception] = None
         ssh_error: Optional[Exception] = None
         ws_events: list[LogEntry] = []
@@ -200,9 +208,9 @@ class LogCollector:
                 ssh_entries = self._collect_via_ssh()
 
                 # Filter SSH entries by since_timestamp (defensive, same as API)
-                if since_timestamp:
+                if since_utc:
                     unfiltered_count = len(ssh_entries)
-                    effective_cutoff = since_timestamp - timedelta(minutes=5)
+                    effective_cutoff = since_utc - timedelta(minutes=5)
                     ssh_entries = [
                         e for e in ssh_entries if e.timestamp > effective_cutoff
                     ]
@@ -210,7 +218,7 @@ class LogCollector:
                         "ssh_entries_filtered",
                         before_filter=unfiltered_count,
                         after_filter=len(ssh_entries),
-                        since=since_timestamp.isoformat(),
+                        since=since_utc.isoformat(),
                     )
 
                 if ssh_entries:
@@ -269,7 +277,7 @@ class LogCollector:
         events_a: list[LogEntry],
         events_b: list[LogEntry],
     ) -> list[LogEntry]:
-        """Merge two lists of log entries, deduplicating by timestamp+message.
+        """Merge two lists of log entries, deduplicating by timestamp+type+mac+message.
 
         Args:
             events_a: First list of events (preserved in conflicts).
@@ -278,17 +286,13 @@ class LogCollector:
         Returns:
             Merged list with duplicates removed.
         """
-        if not events_a:
-            return events_b
-        if not events_b:
-            return events_a
-
-        # Use dict to deduplicate, preserving events_a in conflicts
-        seen: dict[tuple[datetime, str], LogEntry] = {}
+        seen: dict[tuple[datetime, str, Optional[str], str], LogEntry] = {}
         for e in events_a:
-            seen[(e.timestamp, e.message)] = e
+            key = (e.timestamp, e.event_type, e.device_mac, e.message)
+            if key not in seen:
+                seen[key] = e
         for e in events_b:
-            key = (e.timestamp, e.message)
+            key = (e.timestamp, e.event_type, e.device_mac, e.message)
             if key not in seen:
                 seen[key] = e
 
@@ -305,7 +309,11 @@ class LogCollector:
         """
         # Use SSH credentials if provided, otherwise fall back to API credentials
         ssh_username = self.settings.ssh_username or self.settings.username
-        ssh_password = self.settings.ssh_password or self.settings.password
+        ssh_password = (
+            self.settings.ssh_password
+            if self.settings.ssh_password is not None
+            else (None if self.settings.ssh_key_path else self.settings.password)
+        )
 
         collector = SSHLogCollector(
             host=self.settings.host,
@@ -313,6 +321,9 @@ class LogCollector:
             password=ssh_password,
             device_type=self.device_type,
             timeout=self.settings.ssh_timeout,
+            host_key_fingerprint=getattr(self.settings, "ssh_host_key_fingerprint", None),
+            key_path=self.settings.ssh_key_path,
+            key_passphrase=self.settings.ssh_key_passphrase,
         )
 
         return collector.collect()

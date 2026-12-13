@@ -1,6 +1,6 @@
 """Report model for analysis output."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 from uuid import UUID, uuid4
 
@@ -27,7 +27,8 @@ class Report(BaseModel):
 
     id: UUID = Field(default_factory=uuid4, description="Unique identifier for this report")
     generated_at: datetime = Field(
-        default_factory=datetime.utcnow, description="When this report was generated"
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="When this report was generated",
     )
     period_start: datetime = Field(..., description="Analysis window start")
     period_end: datetime = Field(..., description="Analysis window end")

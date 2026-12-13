@@ -1,5 +1,5 @@
 # UniFi Security Report - Docker Compose Configuration
-# v0.6.1b - API efficiency optimizations, IPS endpoint caching
+# v0.8.0b - UniFi Network API v11 support, PostgreSQL IPS collection, reliability fixes
 
 services:
   unifi-security-report:

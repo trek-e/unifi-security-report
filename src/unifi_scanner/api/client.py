@@ -85,8 +85,8 @@ class UnifiClient:
         self.api_prefix: Optional[str] = None
         self._csrf_token: Optional[str] = None
 
-        # Cache for IPS endpoint discovery (avoids re-probing on every run)
-        self._ips_endpoint_cache: Optional[Dict[str, Any]] = None
+        # Cache for IPS endpoint discovery per site (avoids re-probing on every run)
+        self._ips_endpoint_cache: Dict[str, Dict[str, Any]] = {}
 
         # Create retry decorator based on settings
         self._retry = create_retry_decorator(
@@ -126,20 +126,31 @@ class UnifiClient:
         self.base_url = f"https://{self.settings.host}:{port}"
         self.api_prefix = get_api_prefix(self.device_type)
 
+        # Close any pre-existing client before opening a new one
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
         # Create HTTP client with cookie persistence
         self._client = httpx.Client(
             verify=self.settings.verify_ssl,
             timeout=self.settings.connect_timeout,
         )
 
-        # Authenticate and get CSRF token
-        self._csrf_token = authenticate(
-            client=self._client,
-            base_url=self.base_url,
-            device_type=self.device_type,
-            username=self.settings.username,
-            password=self.settings.password,
-        )
+        # Authenticate and get CSRF token; close client if authentication fails
+        try:
+            self._csrf_token = authenticate(
+                client=self._client,
+                base_url=self.base_url,
+                device_type=self.device_type,
+                username=self.settings.username,
+                password=self.settings.password,
+            )
+        except Exception:
+            self._client.close()
+            self._client = None
+            self._authenticated = False
+            raise
 
         self._authenticated = True
 
@@ -162,6 +173,7 @@ class UnifiClient:
                     client=self._client,
                     base_url=self.base_url,
                     device_type=self.device_type,
+                    csrf_token=self._csrf_token,
                 )
             self._client.close()
             self._client = None
@@ -189,8 +201,7 @@ class UnifiClient:
 
         endpoints = get_endpoints(self.device_type)
         response = self._request("GET", endpoints.sites)
-
-        data = response.json()
+        data = self._parse_json(response)
 
         # UniFi API wraps data in {"meta": {...}, "data": [...]}
         if isinstance(data, dict) and "data" in data:
@@ -287,9 +298,10 @@ class UnifiClient:
         endpoints = get_endpoints(self.device_type)
         endpoint = endpoints.events.format(site=site)
 
-        all_events = []
+        all_events: List[Dict[str, Any]] = []
         current_start = start
         page_size = 3000
+        last_total_count: Optional[int] = None
 
         while len(all_events) < limit:
             remaining = limit - len(all_events)
@@ -304,11 +316,11 @@ class UnifiClient:
             }
 
             response = self._request("POST", endpoint, json=body)
-            data = response.json()
+            data = self._parse_json(response)
 
             # Extract events from response wrapper
             if isinstance(data, dict) and "data" in data:
-                new_events = data["data"]
+                new_events = data["data"] if isinstance(data["data"], list) else []
             elif isinstance(data, list):
                 new_events = data
             else:
@@ -321,13 +333,24 @@ class UnifiClient:
             current_start += len(new_events)
 
             # Check for truncation/end of data
-            if isinstance(data, dict) and "meta" in data:
-                total_count = data["meta"].get("count", 0)
-                if len(all_events) >= total_count:
-                    break
-                # If we got fewer than we asked for, we've reached the end
-                if len(new_events) < current_page_limit:
-                    break
+            if isinstance(data, dict) and "meta" in data and isinstance(data["meta"], dict):
+                if "count" in data["meta"] and isinstance(data["meta"]["count"], int):
+                    last_total_count = data["meta"]["count"]
+                    if current_start >= last_total_count:
+                        break
+
+            # If we got fewer than we asked for, we've reached the end
+            if len(new_events) < current_page_limit:
+                break
+
+        all_events = all_events[:limit]
+        if last_total_count is not None and len(all_events) < last_total_count:
+            logger.warning(
+                "events_truncated",
+                total_available=last_total_count,
+                retrieved=len(all_events),
+                site=site,
+            )
 
         logger.debug("events_retrieved", count=len(all_events), site=site)
         return all_events
@@ -368,7 +391,7 @@ class UnifiClient:
             params["archived"] = "true" if archived else "false"
 
         response = self._request("GET", endpoint, params=params if params else None)
-        data = response.json()
+        data = self._parse_json(response)
 
         # Extract alarms from response wrapper
         if isinstance(data, dict) and "data" in data:
@@ -425,13 +448,11 @@ class UnifiClient:
         if start is None:
             start = now_ms - (24 * 60 * 60 * 1000)  # 24 hours ago
 
-        # Build request body - try both parameter formats
-        # Some UniFi versions use start/end, others use _start/_end
+        # Build request body: start/end are epoch ms; _start is 0-based pagination offset
         body = {
             "start": start,
             "end": end,
-            "_start": start,
-            "_end": end,
+            "_start": 0,
             "_limit": min(limit, 3000),
         }
 
@@ -449,110 +470,41 @@ class UnifiClient:
             limit=body["_limit"],
         )
 
-        # Try cached endpoint first (avoids re-probing alternatives every run)
-        # Cache stores only endpoint+method, never the request body (which
-        # contains caller-specific timestamps that would go stale).
-        if self._ips_endpoint_cache is not None:
-            cached = self._ips_endpoint_cache
+        # Try cached endpoint for this site first
+        cached = self._ips_endpoint_cache.get(site)
+        if cached is not None:
             try:
                 logger.debug("ips_using_cached_endpoint", endpoint=cached["endpoint"], method=cached["method"])
                 if cached["method"] == "GET":
                     cache_resp = self._request("GET", cached["endpoint"])
                 else:
                     cache_resp = self._request("POST", cached["endpoint"], json=body)
-                cache_data = cache_resp.json()
+                cache_data = self._parse_json(cache_resp)
 
-                cache_events: list = []
+                cache_events: List[Dict[str, Any]] = []
                 if isinstance(cache_data, dict) and "data" in cache_data:
-                    cache_events = cache_data["data"]
+                    cache_events = cache_data["data"] if isinstance(cache_data["data"], list) else []
                 elif isinstance(cache_data, list):
                     cache_events = cache_data
 
                 if cache_events:
                     logger.debug("ips_cache_hit", endpoint=cached["endpoint"], count=len(cache_events))
                     return self._finalize_ips_events(cache_events, site)
-                else:
-                    logger.debug("ips_cache_miss_empty", endpoint=cached["endpoint"])
-                    self._ips_endpoint_cache = None
+                self._ips_endpoint_cache.pop(site, None)
             except Exception as e:
                 logger.debug("ips_cache_miss_error", endpoint=cached["endpoint"], error=str(e))
-                self._ips_endpoint_cache = None
+                self._ips_endpoint_cache.pop(site, None)
 
         response = self._request("POST", endpoint, json=body)
-        data = response.json()
+        data = self._parse_json(response)
 
-        # If primary endpoint has data, cache it
+        # If primary endpoint has data, cache it for this site
         if isinstance(data, dict) and len(data.get("data", [])) > 0:
-            self._ips_endpoint_cache = {"method": "POST", "endpoint": endpoint}
-
-        # If no results, try without time filter to check if endpoint works at all
-        if isinstance(data, dict) and len(data.get("data", [])) == 0:
-            logger.debug("ips_events_retry_no_filter", message="Retrying without time filter")
-            response2 = self._request("POST", endpoint, json={"_limit": 100})
-            data2 = response2.json()
-            if isinstance(data2, dict) and len(data2.get("data", [])) > 0:
-                logger.info(
-                    "ips_events_found_without_filter",
-                    count=len(data2["data"]),
-                    message="Events exist but time filter excluded them",
-                )
-                data = data2
-                # Cache the endpoint so next run tries it first
-                self._ips_endpoint_cache = {"method": "POST", "endpoint": endpoint}
-
-        # If still no results, try alternative endpoints for UDM Pro
-        if isinstance(data, dict) and len(data.get("data", [])) == 0:
-            # Try various alternative endpoints
-            alt_configs = [
-                # UniFi OS level (no /proxy/network prefix)
-                {"method": "GET", "endpoint": "/api/system/security/events"},
-                {"method": "GET", "endpoint": "/api/security/threats"},
-                {"method": "GET", "endpoint": "/api/traffic/ips"},
-                # Try the stat endpoint with POST and empty body
-                {"method": "POST", "endpoint": f"/proxy/network/api/s/{site}/stat/ips/event",
-                 "json": {}},
-                # Try report endpoints
-                {"method": "POST", "endpoint": f"/proxy/network/api/s/{site}/stat/report/hourly.ips",
-                 "json": {"attrs": ["bytes", "num_sta"], "start": start, "end": end}},
-            ]
-            for alt_config in alt_configs:
-                try:
-                    alt_endpoint = alt_config["endpoint"]
-                    logger.debug("ips_events_trying_alt", endpoint=alt_endpoint, method=alt_config["method"])
-                    if alt_config["method"] == "GET":
-                        alt_response = self._request("GET", alt_endpoint)
-                    else:
-                        alt_response = self._request("POST", alt_endpoint, json=alt_config.get("json", {}))
-                    alt_data = alt_response.json()
-
-                    # Log what we found
-                    if isinstance(alt_data, dict):
-                        alt_count = len(alt_data.get("data", []))
-                        sample_keys = []
-                        if alt_count > 0:
-                            sample = alt_data["data"][0]
-                            sample_keys = list(sample.keys())[:10]
-                            # Check for IPS-related keys
-                            if "key" in sample:
-                                sample_keys.append(f"key={sample.get('key')}")
-                    else:
-                        alt_count = len(alt_data) if isinstance(alt_data, list) else 0
-                        sample_keys = []
-
-                    logger.debug("ips_events_alt_response", endpoint=alt_endpoint, count=alt_count, sample_keys=sample_keys)
-
-                    # For ipsrecord endpoint, any results are good
-                    if "ipsrecord" in alt_endpoint and alt_count > 0:
-                        logger.info("ips_events_found_alt_endpoint", endpoint=alt_endpoint, count=alt_count)
-                        self._ips_endpoint_cache = {"method": alt_config["method"], "endpoint": alt_endpoint}
-                        data = alt_data
-                        break
-                except Exception as e:
-                    logger.debug("ips_events_alt_failed", endpoint=alt_endpoint, error=str(e))
+            self._ips_endpoint_cache[site] = {"method": "POST", "endpoint": endpoint}
 
         # Extract and log events
         if isinstance(data, dict) and "data" in data:
-            events = data["data"]
+            events = data["data"] if isinstance(data["data"], list) else []
         else:
             events = data if isinstance(data, list) else []
 
@@ -563,21 +515,18 @@ class UnifiClient:
         events: List[Dict[str, Any]],
         site: str,
     ) -> List[Dict[str, Any]]:
-        """Log IPS event details and return the event list.
-
-        Shared by both the cache path and the full discovery path
-        in get_ips_events().
-        """
+        """Log IPS event details and return the event list."""
         if events:
             sample = events[0]
-            inner = sample.get("inner_alert", {})
+            inner = sample.get("inner_alert") or {}
+            sig = inner.get("signature") if inner else sample.get("signature")
             logger.debug(
                 "ips_events_retrieved",
                 count=len(events),
                 site=site,
                 sample_has_inner_alert="inner_alert" in sample,
                 sample_signature_id=inner.get("signature_id") if inner else sample.get("signature_id"),
-                sample_signature=inner.get("signature", "")[:50] if inner else sample.get("signature", "")[:50],
+                sample_signature=(sig or "")[:50],
             )
         else:
             logger.debug("ips_events_retrieved", count=0, site=site)
@@ -617,16 +566,32 @@ class UnifiClient:
         endpoint = endpoints.devices.format(site=site)
 
         response = self._request("GET", endpoint)
-        data = response.json()
+        data = self._parse_json(response)
 
-        devices = data.get("data", data) if isinstance(data, dict) else data
+        if isinstance(data, dict):
+            devices = data["data"] if isinstance(data.get("data"), list) else []
+        elif isinstance(data, list):
+            devices = data
+        else:
+            devices = []
 
         # Optional type filter
         if device_type:
-            devices = [d for d in devices if d.get("type") == device_type]
+            devices = [d for d in devices if isinstance(d, dict) and d.get("type") == device_type]
 
         logger.debug("devices_retrieved", count=len(devices), site=site)
         return devices
+
+    @staticmethod
+    def _parse_json(response: httpx.Response) -> Any:
+        """Parse JSON response or raise UnifiAPIError on invalid JSON."""
+        try:
+            return response.json()
+        except Exception as e:
+            raise UnifiAPIError(
+                message=f"Invalid JSON response from controller: {e}",
+                hint="Check that the controller URL/port points to a UniFi Network controller.",
+            ) from e
 
     def _raw_request(
         self,
@@ -660,16 +625,23 @@ class UnifiClient:
 
         # Add CSRF token header if available (required for UniFi OS devices)
         if self._csrf_token:
-            headers = kwargs.pop("headers", {})
+            headers = dict(kwargs.pop("headers", None) or {})
             headers["x-csrf-token"] = self._csrf_token
             kwargs["headers"] = headers
 
         try:
-            return self._client.request(method, url, **kwargs)
+            response = self._client.request(method, url, **kwargs)
         except httpx.RequestError as e:
             raise ConnectionError(
                 message=f"Request failed: {e}",
             )
+
+        resp_headers = getattr(response, "headers", None)
+        if resp_headers is not None:
+            new_csrf = resp_headers.get("x-csrf-token")
+            if new_csrf:
+                self._csrf_token = new_csrf
+        return response
 
     def _reauthenticate(self) -> None:
         """Re-authenticate with the controller.

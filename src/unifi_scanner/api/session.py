@@ -15,23 +15,40 @@ Example usage:
 """
 
 import logging
+import ssl
 from typing import TYPE_CHECKING, Any, Callable
 
 import httpx
 import structlog
 from tenacity import (
-    RetryCallState,
     before_sleep_log,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
+
+from .exceptions import ConnectionError as UnifiConnectionError
 
 if TYPE_CHECKING:
     from unifi_scanner.api.client import UnifiClient
 
 logger = structlog.get_logger(__name__)
+
+
+def _is_retryable_exception(exc: BaseException) -> bool:
+    """Retry transient network/timeout errors, but never SSL verification failures."""
+    if isinstance(exc, UnifiConnectionError):
+        msg = str(exc).lower()
+        if "certificate verify failed" in msg or "ssl" in msg and "verify" in msg:
+            return False
+        return True
+    if isinstance(exc, httpx.ConnectError):
+        cause = exc.__cause__
+        if isinstance(cause, ssl.SSLError):
+            return False
+        return True
+    return isinstance(exc, httpx.TimeoutException)
 
 
 def create_retry_decorator(
@@ -47,35 +64,21 @@ def create_retry_decorator(
     at max_wait seconds.
 
     Args:
-        max_retries: Maximum number of retry attempts.
+        max_retries: Maximum number of retry attempts after initial try.
         min_wait: Minimum wait time in seconds between retries.
         max_wait: Maximum wait time in seconds between retries.
         log_level: Log level for retry attempt messages.
 
     Returns:
         A tenacity retry decorator.
-
-    Example:
-        >>> retry = create_retry_decorator(max_retries=3)
-        >>> @retry
-        ... def connect_to_server():
-        ...     return httpx.get("https://example.com")
-
-    Backoff sequence (with min=1, max=60):
-        Attempt 1: immediate
-        Attempt 2: wait 1-2 seconds
-        Attempt 3: wait 2-4 seconds
-        Attempt 4: wait 4-8 seconds
-        ...
-        Capped at 60 seconds max
     """
     # Get a stdlib logger for tenacity's before_sleep_log
     stdlib_logger = logging.getLogger(__name__)
 
     return retry(
-        stop=stop_after_attempt(max_retries),
+        stop=stop_after_attempt(max(1, max_retries + 1)),
         wait=wait_exponential(multiplier=1, min=min_wait, max=max_wait),
-        retry=retry_if_exception_type((httpx.ConnectError, httpx.TimeoutException)),
+        retry=retry_if_exception(_is_retryable_exception),
         before_sleep=before_sleep_log(stdlib_logger, log_level),
         reraise=True,
     )
@@ -112,11 +115,12 @@ def request_with_session_check(
     """
     response = client._raw_request(method, endpoint, **kwargs)
 
-    if response.status_code == 401:
+    if response.status_code in (401, 403):
         logger.info(
             "session_expired",
-            message="Session expired, re-authenticating",
+            message="Session or CSRF token expired, re-authenticating",
             endpoint=endpoint,
+            status_code=response.status_code,
         )
         client._reauthenticate()
         response = client._raw_request(method, endpoint, **kwargs)

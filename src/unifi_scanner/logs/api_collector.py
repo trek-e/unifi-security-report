@@ -4,13 +4,15 @@ Wraps UnifiClient methods to retrieve events and alarms,
 parsing them into LogEntry objects.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import math
 from typing import List, Optional
 
 import structlog
 
 from unifi_scanner.api import UnifiClient
 from unifi_scanner.models import LogEntry
+from unifi_scanner.utils.timestamps import normalize_timestamp
 
 from .parser import LogParser
 
@@ -89,11 +91,27 @@ class APILogCollector:
             APICollectionError: API request failed.
         """
         entries: List[LogEntry] = []
+        self.raw_ips_events = []
+
+        since_utc: Optional[datetime] = None
+        if self.since_timestamp is not None:
+            since_utc = (
+                self.since_timestamp.replace(tzinfo=timezone.utc)
+                if self.since_timestamp.tzinfo is None
+                else self.since_timestamp.astimezone(timezone.utc)
+            )
+
+        effective_history_hours = self.history_hours
+        if since_utc is not None:
+            elapsed_hours = math.ceil(
+                max(0.0, (datetime.now(timezone.utc) - since_utc).total_seconds()) / 3600.0
+            )
+            effective_history_hours = min(self.history_hours, max(1, elapsed_hours + 1))
 
         logger.info(
             "api_collection_starting",
             site=self.site,
-            history_hours=self.history_hours,
+            history_hours=effective_history_hours,
             include_events=include_events,
             include_alarms=include_alarms,
             include_ips_events=include_ips_events,
@@ -103,7 +121,7 @@ class APILogCollector:
             if include_events:
                 events = self.client.get_events(
                     site=self.site,
-                    history_hours=self.history_hours,
+                    history_hours=effective_history_hours,
                 )
                 parsed_events = self._parser.parse_api_events(events)
                 entries.extend(parsed_events)
@@ -112,7 +130,7 @@ class APILogCollector:
                     logger.info(
                         "api_events_empty",
                         site=self.site,
-                        history_hours=self.history_hours,
+                        history_hours=effective_history_hours,
                         hint="Controller may have no events, or API endpoint may differ",
                     )
                 else:
@@ -132,46 +150,68 @@ class APILogCollector:
                     parsed_count=len(parsed_alarms),
                 )
 
-            if include_ips_events:
-                # IPS events use start/end timestamps in ms, not history_hours
-                # Calculate based on history_hours for consistency
-                import time
-                end_ms = int(time.time() * 1000)
-                start_ms = end_ms - (self.history_hours * 60 * 60 * 1000)
-
-                ips_events = self.client.get_ips_events(
-                    site=self.site,
-                    start=start_ms,
-                    end=end_ms,
-                )
-                self.raw_ips_events = ips_events
-                parsed_ips = self._parser.parse_api_events(ips_events)
-                entries.extend(parsed_ips)
-                # Log IPS events count at INFO level for visibility
-                logger.info(
-                    "api_ips_events_collected",
-                    raw_count=len(ips_events),
-                    parsed_count=len(parsed_ips),
-                )
-
         except Exception as e:
             raise APICollectionError(
                 message=f"API collection failed: {e}",
                 cause=e,
             ) from e
 
+        if include_ips_events:
+            # Isolate optional IPS endpoint so 404/unsupported controllers don't discard events/alarms
+            try:
+                import time
+
+                end_ms = int(time.time() * 1000)
+                if since_utc is not None:
+                    start_ms = max(0, int((since_utc - timedelta(minutes=5)).timestamp() * 1000))
+                else:
+                    start_ms = end_ms - (effective_history_hours * 60 * 60 * 1000)
+
+                ips_events = self.client.get_ips_events(
+                    site=self.site,
+                    start=start_ms,
+                    end=end_ms,
+                )
+                if since_utc is not None:
+                    ips_cutoff = since_utc - timedelta(minutes=5)
+                    filtered_raw_ips = []
+                    for ev in ips_events:
+                        raw_ts = ev.get("timestamp") if isinstance(ev, dict) else None
+                        if raw_ts is None and isinstance(ev, dict):
+                            raw_ts = ev.get("time")
+                        if raw_ts is None:
+                            filtered_raw_ips.append(ev)
+                            continue
+                        try:
+                            if normalize_timestamp(raw_ts) > ips_cutoff:
+                                filtered_raw_ips.append(ev)
+                        except (ValueError, TypeError, OverflowError, OSError):
+                            filtered_raw_ips.append(ev)
+                    ips_events = filtered_raw_ips
+
+                self.raw_ips_events = ips_events
+                parsed_ips = self._parser.parse_api_events(ips_events)
+                entries.extend(parsed_ips)
+                logger.info(
+                    "api_ips_events_collected",
+                    raw_count=len(ips_events),
+                    parsed_count=len(parsed_ips),
+                )
+            except Exception as e:
+                logger.warning("api_ips_events_skipped", site=self.site, error=str(e))
+
         # Filter by since_timestamp if provided (client-side filtering)
         # UniFi API doesn't support timestamp filtering on events endpoint
-        if self.since_timestamp:
+        if since_utc is not None:
             unfiltered_count = len(entries)
             # Apply 5-minute clock skew tolerance (STATE-07)
-            effective_cutoff = self.since_timestamp - timedelta(minutes=5)
+            effective_cutoff = since_utc - timedelta(minutes=5)
             entries = [e for e in entries if e.timestamp > effective_cutoff]
             logger.debug(
                 "api_entries_filtered",
                 before_filter=unfiltered_count,
                 after_filter=len(entries),
-                since=self.since_timestamp.isoformat(),
+                since=since_utc.isoformat(),
                 effective_cutoff=effective_cutoff.isoformat(),
             )
 
