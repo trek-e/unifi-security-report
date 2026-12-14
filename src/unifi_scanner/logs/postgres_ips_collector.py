@@ -356,9 +356,9 @@ class PostgresIPSCollector:
             or params.get("SIGNATURE")
             or params.get("signature")
             or (
-                "Blocked Threat (details unavailable via API)"
+                "Blocked Threat (signature details unavailable)"
                 if raw_action in ("blocked", "drop", "reject")
-                else "Detected Threat (details unavailable via API)"
+                else "Detected Threat (signature details unavailable)"
             )
         )
         signature_id = int(

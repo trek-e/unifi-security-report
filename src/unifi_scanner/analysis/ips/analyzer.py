@@ -37,7 +37,9 @@ def _get_category_description(category: str) -> str:
         "web-application-attack": "Attack targeting web application vulnerabilities.",
         "inappropriate-content": "Content policy violation detected.",
         "misc-activity": "Suspicious but uncategorized network activity.",
-        "blocked": "Threat traffic blocked by IPS. Signature details unavailable via MongoDB.",
+        "blocked": "Traffic blocked by IPS.",
+        "allowed": "Threat traffic detected by IPS.",
+        "detected": "Threat traffic detected by IPS.",
     }
     return descriptions.get(category.lower(), f"Security event in category: {category}")
 
@@ -84,6 +86,7 @@ class ThreatSummary:
     remediation: Optional[str] = None
     is_cybersecure: bool = False
     cybersecure_count: int = 0
+    has_signature_details: bool = True
 
 
 @dataclass
@@ -96,6 +99,7 @@ class ThreatAnalysisResult:
         external_source_ips: Source IPs from external addresses (above threshold)
         internal_source_ips: Source IPs from internal addresses (above threshold)
         detection_mode_note: Note if all events are detection-only
+        signature_details_note: Note if any events lack signature metadata
     """
 
     blocked_threats: List[ThreatSummary] = field(default_factory=list)
@@ -103,6 +107,7 @@ class ThreatAnalysisResult:
     external_source_ips: List[SourceIPSummary] = field(default_factory=list)
     internal_source_ips: List[SourceIPSummary] = field(default_factory=list)
     detection_mode_note: Optional[str] = None
+    signature_details_note: Optional[str] = None
 
 
 class IPSAnalyzer:
@@ -167,12 +172,23 @@ class IPSAnalyzer:
         # Detect if running in detection-only mode
         detection_mode_note = self._detect_detection_mode(events)
 
+        has_missing_signatures = any(
+            not s.has_signature_details for s in blocked_threats + detected_threats
+        )
+        signature_details_note = (
+            "Signature details are unavailable via the UniFi API. "
+            "Check the UniFi Console for full IPS rule details."
+            if has_missing_signatures
+            else None
+        )
+
         return ThreatAnalysisResult(
             blocked_threats=blocked_threats,
             detected_threats=detected_threats,
             external_source_ips=external_ips,
             internal_source_ips=internal_ips,
             detection_mode_note=detection_mode_note,
+            signature_details_note=signature_details_note,
         )
 
     def _separate_blocked_detected(
@@ -270,6 +286,18 @@ class IPSAnalyzer:
             # Count Cybersecure (ET PRO) events in this signature group
             cybersecure_count = sum(1 for e in event_list if e.is_cybersecure)
 
+            generic_sig_prefixes = (
+                "Blocked Threat from ",
+                "Detected Threat from ",
+                "Blocked Threat (",
+                "Detected Threat (",
+            )
+            has_signature_details = any(
+                e.signature_id > 0
+                or (bool(e.signature) and not e.signature.startswith(generic_sig_prefixes))
+                for e in event_list
+            )
+
             summary = ThreatSummary(
                 category_friendly=friendly_name,
                 description=_get_category_description(effective_category),
@@ -280,6 +308,7 @@ class IPSAnalyzer:
                 remediation=remediation_text,
                 is_cybersecure=cybersecure_count > 0,
                 cybersecure_count=cybersecure_count,
+                has_signature_details=has_signature_details,
             )
             summaries.append(summary)
 

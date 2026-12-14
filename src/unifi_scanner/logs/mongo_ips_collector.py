@@ -423,7 +423,7 @@ class MongoIPSCollector:
             "site_id": alert.get("site_id", ""),
             "status": alert.get("status", ""),
             # These fields are not available in MongoDB
-            "signature": "Blocked Threat (details unavailable via API)",
+            "signature": "Blocked Threat (signature details unavailable)",
             "signature_id": 0,
             "category_raw": "blocked",
             "action": "blocked",

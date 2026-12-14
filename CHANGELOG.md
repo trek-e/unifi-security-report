@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to it.
 
+## [v0.8.1b] - 2026-12-14
+
+### Changed
+- **Backend-Agnostic IPS Threat Reporting**: Replaced stale `"Signature details unavailable via MongoDB."` wording with generic `"Traffic blocked by IPS."` / `"Threat traffic detected by IPS."` descriptions and moved the missing-signature notice (`"Signature details are unavailable via the UniFi API. Check the UniFi Console for full IPS rule details."`) to a single section-level banner.
+- **Compact Signature-less IPS Rendering**: Removed redundant `Blocked:` prefixes, duplicate `From:` lines, and repeated boilerplate text on signature-less per-IP blocked threat entries, and updated the section header count to show total events across sources (e.g., `52 events across 30 sources`).
+
 ## [v0.8.0b] - 2026-12-12
 
 ### Added

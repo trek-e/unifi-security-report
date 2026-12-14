@@ -22,17 +22,28 @@ SECURITY THREAT SUMMARY
 *** DETECTION MODE ***
 {{ ips_analysis.detection_mode_note }}
 {% endif %}
+{% if ips_analysis.signature_details_note %}
+
+Note: {{ ips_analysis.signature_details_note }}
+{% endif %}
 {% if ips_analysis.detected_threats %}
 
 THREATS DETECTED
 ----------------------------------------
 {% for threat in ips_analysis.detected_threats %}
 
+{% if threat.has_signature_details %}
 [{{ threat.severity.value | upper }}] {{ threat.category_friendly }}
 {{ threat.description }}
 Events: {{ threat.count }}
 {% if threat.source_ips %}
 Sources: {{ threat.source_ips[:5] | join(', ') }}{% if threat.source_ips | length > 5 %} (+{{ threat.source_ips | length - 5 }} more){% endif %}
+{% endif %}
+{% else %}
+[{{ threat.severity.value | upper }}] {{ threat.category_friendly }} ({{ threat.count }} event{% if threat.count != 1 %}s{% endif %})
+{% if threat.source_ips and threat.source_ips | length > 1 %}
+Sources: {{ threat.source_ips[:5] | join(', ') }}{% if threat.source_ips | length > 5 %} (+{{ threat.source_ips | length - 5 }} more){% endif %}
+{% endif %}
 {% endif %}
 {% if threat.remediation %}
 Recommended Actions:
@@ -42,16 +53,26 @@ Recommended Actions:
 {% endfor %}
 {% endif %}
 {% if ips_analysis.blocked_threats %}
+{% set blocked_all_generic = (ips_analysis.blocked_threats | selectattr('has_signature_details') | list | length) == 0 %}
+{% set blocked_total_events = ips_analysis.blocked_threats | sum(attribute='count') %}
 
+{% if blocked_all_generic %}
+THREATS BLOCKED ({{ blocked_total_events }} event{% if blocked_total_events != 1 %}s{% endif %} across {{ ips_analysis.blocked_threats | length }} source{% if ips_analysis.blocked_threats | length != 1 %}s{% endif %})
+{% else %}
 THREATS BLOCKED
+{% endif %}
 ----------------------------------------
 {% for threat in ips_analysis.blocked_threats %}
+{% if threat.has_signature_details %}
 
 [BLOCKED] {{ threat.category_friendly }}
 {{ threat.description }}
 Events blocked: {{ threat.count }}
 {% if threat.source_ips %}
 From: {{ threat.source_ips[:5] | join(', ') }}{% if threat.source_ips | length > 5 %} (+{{ threat.source_ips | length - 5 }} more){% endif %}
+{% endif %}
+{% else %}
+[BLOCKED] {{ threat.category_friendly }} ({{ threat.count }} blocked)
 {% endif %}
 {% endfor %}
 {% endif %}

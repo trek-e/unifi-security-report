@@ -660,3 +660,72 @@ class TestCybersecureAttribution:
         assert open_threat.cybersecure_count == 0
         assert pro_threat.is_cybersecure is True
         assert pro_threat.cybersecure_count == 2
+
+
+class TestSignatureDetailsMetadata:
+    """Tests for backend-agnostic descriptions and signature_details_note."""
+
+    def test_category_descriptions_do_not_mention_mongodb(self):
+        """Fallback category descriptions should be backend-agnostic."""
+        from unifi_scanner.analysis.ips.analyzer import _get_category_description
+
+        blocked_desc = _get_category_description("blocked")
+        assert "mongodb" not in blocked_desc.lower()
+        assert blocked_desc == "Traffic blocked by IPS."
+        assert _get_category_description("allowed") == "Threat traffic detected by IPS."
+        assert _get_category_description("detected") == "Threat traffic detected by IPS."
+
+    def test_signatureless_events_set_note_and_flag(self):
+        """Signature-less DB events set has_signature_details=False and section note."""
+        events = [
+            IPSEvent.from_postgres_alert(
+                {
+                    "_id": "pg-1",
+                    "timestamp": 1705084800000,
+                    "src_ip": "181.10.117.71",
+                    "dest_ip": "192.168.0.26",
+                    "severity": 1,
+                    "action": "blocked",
+                    "category_raw": "blocked",
+                    "signature": "Blocked Threat (signature details unavailable)",
+                    "signature_id": 0,
+                }
+            ),
+            IPSEvent.from_mongodb_alert(
+                {
+                    "_id": "mg-1",
+                    "timestamp": 1705084801000,
+                    "src_ip": "216.244.254.72",
+                    "dest_ip": "192.168.0.26",
+                    "severity": 1,
+                    "action": "blocked",
+                    "category_raw": "blocked",
+                    "signature_id": 0,
+                }
+            ),
+        ]
+
+        analyzer = IPSAnalyzer()
+        result = analyzer.process_events(events)
+
+        assert result.signature_details_note is not None
+        assert "unifi api" in result.signature_details_note.lower()
+        assert "unifi console" in result.signature_details_note.lower()
+        assert "mongodb" not in result.signature_details_note.lower()
+        assert all(not t.has_signature_details for t in result.blocked_threats)
+
+    def test_enriched_events_leave_signature_details_note_none(self):
+        """Events with signature details should not trigger signature_details_note."""
+        event = make_ips_event(
+            signature="ET SCAN Nmap Scripting Engine User-Agent Detected",
+            src_ip="45.33.32.156",
+            is_blocked=True,
+        )
+        event.signature_id = 2009358
+
+        analyzer = IPSAnalyzer()
+        result = analyzer.process_events([event])
+
+        assert result.signature_details_note is None
+        assert len(result.blocked_threats) == 1
+        assert result.blocked_threats[0].has_signature_details is True

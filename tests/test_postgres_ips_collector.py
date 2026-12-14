@@ -72,7 +72,7 @@ class TestPostgresNormalization:
         event = IPSEvent.from_postgres_alert(alert)
         assert event.is_blocked is True
         assert event.signature == "Blocked Threat from 45.33.32.156"
-        assert event.category_friendly == "Blocked: 45.33.32.156 → 192.168.1.50"
+        assert event.category_friendly == "45.33.32.156 → 192.168.1.50"
 
     def test_normalizes_enriched_etpro_signature_and_detected_action(self):
         collector = PostgresIPSCollector(host="192.168.1.1", username="root")

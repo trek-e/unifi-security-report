@@ -163,10 +163,7 @@ class IPSEvent(BaseModel):
         signature = f"Blocked Threat from {src_ip}"
 
         # Create a more informative category name showing the threat direction
-        if dest_ip:
-            category_friendly = f"Blocked: {src_ip} → {dest_ip}"
-        else:
-            category_friendly = f"Blocked: {src_ip}"
+        category_friendly = f"{src_ip} → {dest_ip}" if dest_ip else src_ip
 
         return cls(
             id=alert.get("_id", ""),
@@ -210,7 +207,7 @@ class IPSEvent(BaseModel):
         else:
             verb = "Blocked" if blocked else "Detected"
             signature = f"{verb} Threat from {src_ip}"
-            category_friendly = f"{verb}: {src_ip} → {dest_ip}" if dest_ip else f"{verb}: {src_ip}"
+            category_friendly = f"{src_ip} → {dest_ip}" if dest_ip else src_ip
 
         return cls(
             id=str(alert.get("_id") or ""),

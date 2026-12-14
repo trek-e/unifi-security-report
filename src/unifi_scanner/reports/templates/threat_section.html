@@ -28,6 +28,14 @@
     </div>
     {% endif %}
 
+    {% if ips_analysis.signature_details_note %}
+    <div style="background-color: #e7f3ff; border-left: 4px solid #2282FF; padding: 10px 14px; margin-bottom: 18px; border-radius: 0 4px 4px 0;">
+        <p style="margin: 0; color: #0c5460; font-size: 13px;">
+            {{ ips_analysis.signature_details_note }}
+        </p>
+    </div>
+    {% endif %}
+
     {# Threats Detected Section - per CONTEXT.md, appears before Threats Blocked #}
     {% if ips_analysis.detected_threats %}
     <div style="margin-bottom: 25px;">
@@ -44,12 +52,17 @@
                 {% if threat.is_cybersecure %}
                 <span style="display: inline-block; padding: 2px 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; color: #ffffff; background-color: #6f42c1; border-radius: 3px; margin-left: 6px;" title="Detected by CyberSecure enhanced signatures">CYBERSECURE</span>
                 {% endif %}
+                {% if not threat.has_signature_details %}
+                <span style="color: #888888; font-size: 13px; margin-left: 6px;">({{ threat.count }} event{% if threat.count != 1 %}s{% endif %})</span>
+                {% endif %}
             </div>
+            {% if threat.has_signature_details %}
             <p style="margin: 0 0 8px 0; color: #555555; font-size: 14px;">
                 {{ threat.description }}
                 <span style="color: #888888; font-size: 13px;">({{ threat.count }} event{% if threat.count != 1 %}s{% endif %})</span>
             </p>
-            {% if threat.source_ips %}
+            {% endif %}
+            {% if threat.source_ips and (threat.has_signature_details or threat.source_ips | length > 1) %}
             <p style="margin: 0 0 8px 0; color: #666666; font-size: 13px;">
                 <strong>Sources:</strong> {{ threat.source_ips[:5] | join(', ') }}{% if threat.source_ips | length > 5 %} and {{ threat.source_ips | length - 5 }} more{% endif %}
             </p>
@@ -67,13 +80,22 @@
 
     {# Threats Blocked Section #}
     {% if ips_analysis.blocked_threats %}
+    {% set blocked_all_generic = (ips_analysis.blocked_threats | selectattr('has_signature_details') | list | length) == 0 %}
+    {% set blocked_total_events = ips_analysis.blocked_threats | sum(attribute='count') %}
     <div style="margin-bottom: 25px;">
         <h3 style="color: #28a745; font-size: 16px; font-weight: 600; margin: 0 0 12px 0;">
             Threats Blocked
-            <span style="font-weight: normal; font-size: 13px; color: #6c757d;">({{ ips_analysis.blocked_threats | length }} type{% if ips_analysis.blocked_threats | length != 1 %}s{% endif %})</span>
+            <span style="font-weight: normal; font-size: 13px; color: #6c757d;">
+                {% if blocked_all_generic %}
+                ({{ blocked_total_events }} event{% if blocked_total_events != 1 %}s{% endif %} across {{ ips_analysis.blocked_threats | length }} source{% if ips_analysis.blocked_threats | length != 1 %}s{% endif %})
+                {% else %}
+                ({{ ips_analysis.blocked_threats | length }} type{% if ips_analysis.blocked_threats | length != 1 %}s{% endif %})
+                {% endif %}
+            </span>
         </h3>
 
         {% for threat in ips_analysis.blocked_threats %}
+        {% if threat.has_signature_details %}
         <div style="margin-bottom: 12px; padding: 10px 15px; background-color: #f8f9fa; border-left: 4px solid #28a745; border-radius: 0 4px 4px 0;">
             <div style="margin-bottom: 4px;">
                 <span style="display: inline-block; padding: 2px 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; color: #ffffff; background-color: #28a745; border-radius: 3px;">BLOCKED</span>
@@ -92,6 +114,13 @@
             </p>
             {% endif %}
         </div>
+        {% else %}
+        <div style="margin-bottom: 6px; padding: 8px 12px; background-color: #f8f9fa; border-left: 4px solid #28a745; border-radius: 0 4px 4px 0; font-size: 13px;">
+            <span style="display: inline-block; padding: 2px 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; color: #ffffff; background-color: #28a745; border-radius: 3px;">BLOCKED</span>
+            <strong style="color: #333333; margin-left: 6px;">{{ threat.category_friendly }}</strong>
+            <span style="color: #6c757d; margin-left: 6px;">({{ threat.count }} blocked)</span>
+        </div>
+        {% endif %}
         {% endfor %}
     </div>
     {% endif %}

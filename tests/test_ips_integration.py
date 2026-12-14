@@ -357,3 +357,70 @@ class TestReportGeneratorIPSContext:
         # Should not raise
         text = await generator.generate_text(sample_report, ips_analysis=ips_analysis)
         assert isinstance(text, str)
+
+    async def test_signatureless_blocked_threats_render_compactly_without_mongodb(self, sample_report):
+        """Signature-less blocked threats render note once and compactly per IP."""
+        events = [
+            IPSEvent.from_postgres_alert(
+                {
+                    "_id": "pg-1",
+                    "timestamp": 1705084800000,
+                    "src_ip": "181.10.117.71",
+                    "dest_ip": "192.168.0.26",
+                    "severity": 1,
+                    "action": "blocked",
+                    "category_raw": "blocked",
+                    "signature": "Blocked Threat (signature details unavailable)",
+                    "signature_id": 0,
+                }
+            ),
+            IPSEvent.from_postgres_alert(
+                {
+                    "_id": "pg-2",
+                    "timestamp": 1705084801000,
+                    "src_ip": "181.10.117.71",
+                    "dest_ip": "192.168.0.26",
+                    "severity": 1,
+                    "action": "blocked",
+                    "category_raw": "blocked",
+                    "signature": "Blocked Threat (signature details unavailable)",
+                    "signature_id": 0,
+                }
+            ),
+            IPSEvent.from_postgres_alert(
+                {
+                    "_id": "pg-3",
+                    "timestamp": 1705084802000,
+                    "src_ip": "216.244.254.72",
+                    "dest_ip": "192.168.0.26",
+                    "severity": 1,
+                    "action": "blocked",
+                    "category_raw": "blocked",
+                    "signature": "Blocked Threat (signature details unavailable)",
+                    "signature_id": 0,
+                }
+            ),
+        ]
+        analyzer = IPSAnalyzer()
+        ips_analysis = analyzer.process_events(events)
+
+        generator = ReportGenerator()
+        html = await generator.generate_html(sample_report, ips_analysis=ips_analysis)
+        text = await generator.generate_text(sample_report, ips_analysis=ips_analysis)
+
+        expected_note = (
+            "Signature details are unavailable via the UniFi API. "
+            "Check the UniFi Console for full IPS rule details."
+        )
+
+        for output in (html, text):
+            assert output.count(expected_note) == 1
+            assert "MongoDB" not in output
+            assert "3 events across 2 sources" in output
+            assert "2 types" not in output
+            assert "181.10.117.71 → 192.168.0.26" in output
+            assert "(2 blocked)" in output
+            assert "216.244.254.72 → 192.168.0.26" in output
+            assert "(1 blocked)" in output
+            assert "Blocked: 181.10.117.71" not in output
+            assert "From: 181.10.117.71" not in output
