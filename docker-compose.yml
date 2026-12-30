@@ -1,5 +1,5 @@
 # UniFi Security Report - Docker Compose Configuration
-# v0.8.1b - Compact, backend-agnostic IPS threat reporting
+# v0.8.2b - Offline device state & uplink speed checks, UniFi 11+ PostgreSQL system events
 
 services:
   unifi-security-report:

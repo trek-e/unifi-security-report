@@ -151,6 +151,7 @@ class DeviceHealthAnalyzer:
 
             for v11_finding in (
                 self._check_device_state(device),
+                self._check_uplink_speed(device),
                 self._check_poe_limited(device),
                 self._check_radio_tx_retries(device),
                 self._check_device_supported(device),
@@ -405,7 +406,7 @@ class DeviceHealthAnalyzer:
         if not device.state:
             return None
         state = device.state.upper()
-        if state in ("OFFLINE", "CONNECTION_INTERRUPTED", "ISOLATED"):
+        if state in ("OFFLINE", "CONNECTION_INTERRUPTED", "ISOLATED", "HEARTBEAT_MISSED"):
             return DeviceHealthFinding(
                 device_mac=device.mac,
                 device_name=device.name,
@@ -433,6 +434,61 @@ class DeviceHealthAnalyzer:
                 threshold_value=0.0,
                 remediation=(
                     "Check WAN/5G failover port cabling and UniFi Network topology placement."
+                ),
+            )
+        return None
+
+    @staticmethod
+    def _format_link_speed(speed_mbps: int) -> str:
+        """Format link speed in Mbps with friendly Ethernet label."""
+        labels = {
+            100: "100 Mbps (FE)",
+            1000: "1000 Mbps (GbE)",
+            2500: "2500 Mbps (2.5GbE)",
+            5000: "5000 Mbps (5GbE)",
+            10000: "10000 Mbps (10GbE)",
+        }
+        return labels.get(speed_mbps, f"{speed_mbps} Mbps")
+
+    def _check_uplink_speed(self, device: DeviceStats) -> Optional[DeviceHealthFinding]:
+        """Check for wired uplink speed negotiation below max supported speed."""
+        if device.state and device.state.upper() in (
+            "OFFLINE",
+            "CONNECTION_INTERRUPTED",
+            "ISOLATED",
+            "HEARTBEAT_MISSED",
+        ):
+            return None
+        if device.uplink_type and device.uplink_type.lower() not in ("wire", "wired"):
+            return None
+        if (
+            device.uplink_speed is not None
+            and device.uplink_max_speed is not None
+            and 0 < device.uplink_speed < device.uplink_max_speed
+        ):
+            if device.uplink_device_name and device.uplink_remote_port is not None:
+                upstream = f" on {device.uplink_device_name} Port {device.uplink_remote_port}"
+            elif device.uplink_device_name:
+                upstream = f" on {device.uplink_device_name}"
+            else:
+                upstream = ""
+            return DeviceHealthFinding(
+                device_mac=device.mac,
+                device_name=device.name,
+                severity=Severity.MEDIUM,
+                category="uplink",
+                title="Degraded Uplink Speed",
+                description=(
+                    f"Device {device.name} wired uplink{upstream} is negotiated at "
+                    f"{self._format_link_speed(device.uplink_speed)} instead of "
+                    f"{self._format_link_speed(device.uplink_max_speed)}."
+                ),
+                current_value=float(device.uplink_speed),
+                threshold_value=float(device.uplink_max_speed),
+                remediation=(
+                    "1. Inspect Ethernet cabling, RJ45 terminations, and patch panel/wall jacks for damaged pairs\n"
+                    "2. Verify upstream switch port speed and auto-negotiation settings\n"
+                    "3. Test with a known-good Cat5e/Cat6 patch cable to rule out physical layer degradation"
                 ),
             )
         return None

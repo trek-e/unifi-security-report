@@ -178,7 +178,10 @@ def parse_unifi_events(raw_message: str) -> list[BufferedEvent]:
         for item in data_list:
             if isinstance(item, dict):
                 key = item.get("key")
-                if key in WIFI_EVENT_TYPES:
+                if key in WIFI_EVENT_TYPES or (
+                    isinstance(key, str)
+                    and key.startswith(("EVT_AP_", "EVT_SW_", "EVT_GW_", "EVT_WAN_"))
+                ):
                     results.append(BufferedEvent(timestamp=now, event_type=key, data=item))
 
     return results

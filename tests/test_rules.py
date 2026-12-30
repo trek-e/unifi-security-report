@@ -24,20 +24,20 @@ class TestRuleAggregation:
     """Tests for rule aggregation and counting."""
 
     def test_all_rules_count(self):
-        """Verify total rule count is 30 (4 + 7 + 5 + 7 + 5 + 2)."""
-        assert len(ALL_RULES) == 30, f"Expected 30 rules, got {len(ALL_RULES)}"
+        """Verify total rule count is 35 (4 + 11 + 6 + 7 + 5 + 2)."""
+        assert len(ALL_RULES) == 35, f"Expected 35 rules, got {len(ALL_RULES)}"
 
     def test_security_rules_count(self):
         """Verify security has 4 rules."""
         assert len(SECURITY_RULES) == 4
 
     def test_connectivity_rules_count(self):
-        """Verify connectivity has 7 rules."""
-        assert len(CONNECTIVITY_RULES) == 7
+        """Verify connectivity has 11 rules."""
+        assert len(CONNECTIVITY_RULES) == 11
 
     def test_performance_rules_count(self):
-        """Verify performance has 5 rules."""
-        assert len(PERFORMANCE_RULES) == 5
+        """Verify performance has 6 rules."""
+        assert len(PERFORMANCE_RULES) == 6
 
     def test_system_rules_count(self):
         """Verify system has 7 rules."""

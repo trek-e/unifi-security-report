@@ -62,11 +62,19 @@
             <p style="margin: 0 0 8px 0; color: #555555; font-size: 14px;">
                 {{ finding.description }}
             </p>
+            {% if finding.category not in ('state', 'poe', 'lifecycle') %}
             <p style="margin: 0 0 8px 0; color: #666666; font-size: 13px;">
+                {% if finding.category == 'uplink' %}
+                <strong>Current:</strong> {{ "%.0f"|format(finding.current_value) }} Mbps
+                &nbsp;|&nbsp;
+                <strong>Threshold:</strong> {{ "%.0f"|format(finding.threshold_value) }} Mbps
+                {% else %}
                 <strong>Current:</strong> {{ "%.1f"|format(finding.current_value) }}{% if finding.category == 'temperature' %}C{% elif finding.category == 'uptime' %} days{% else %}%{% endif %}
                 &nbsp;|&nbsp;
                 <strong>Threshold:</strong> {{ "%.1f"|format(finding.threshold_value) }}{% if finding.category == 'temperature' %}C{% elif finding.category == 'uptime' %} days{% else %}%{% endif %}
+                {% endif %}
             </p>
+            {% endif %}
             {% if finding.remediation %}
             <div style="margin-top: 10px; padding: 10px 12px; background-color: #f8f9fa; border-radius: 4px; border-left: 3px solid #17a2b8;">
                 <p style="margin: 0 0 4px 0; font-size: 12px; font-weight: 600; color: #17a2b8; text-transform: uppercase;">Recommended Actions</p>
@@ -98,11 +106,19 @@
             <p style="margin: 0 0 8px 0; color: #555555; font-size: 14px;">
                 {{ finding.description }}
             </p>
+            {% if finding.category not in ('state', 'poe', 'lifecycle') %}
             <p style="margin: 0 0 8px 0; color: #666666; font-size: 13px;">
+                {% if finding.category == 'uplink' %}
+                <strong>Current:</strong> {{ "%.0f"|format(finding.current_value) }} Mbps
+                &nbsp;|&nbsp;
+                <strong>Threshold:</strong> {{ "%.0f"|format(finding.threshold_value) }} Mbps
+                {% else %}
                 <strong>Current:</strong> {{ "%.1f"|format(finding.current_value) }}{% if finding.category == 'temperature' %}C{% elif finding.category == 'uptime' %} days{% else %}%{% endif %}
                 &nbsp;|&nbsp;
                 <strong>Threshold:</strong> {{ "%.1f"|format(finding.threshold_value) }}{% if finding.category == 'temperature' %}C{% elif finding.category == 'uptime' %} days{% else %}%{% endif %}
+                {% endif %}
             </p>
+            {% endif %}
             {% if finding.remediation %}
             <div style="margin-top: 10px; padding: 10px 12px; background-color: #f8f9fa; border-radius: 4px; border-left: 3px solid #17a2b8;">
                 <p style="margin: 0 0 4px 0; font-size: 12px; font-weight: 600; color: #17a2b8; text-transform: uppercase;">Recommended Actions</p>

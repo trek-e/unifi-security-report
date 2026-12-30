@@ -358,6 +358,49 @@ def run_report_job(*, raise_on_error: bool = False) -> bool:
             raw_ips_events = collector.raw_ips_events
             log.info("logs_collected", count=len(log_entries))
 
+            # Collect UniFi 11+ operational/device events from PostgreSQL logs.system_log
+            if config.host and config.ssh_enabled and (config.ssh_key_path or config.ssh_password):
+                try:
+                    from unifi_scanner.logs.postgres_system_collector import (
+                        PostgresSystemLogCollector,
+                    )
+
+                    pg_sys_entries = PostgresSystemLogCollector(
+                        host=config.host,
+                        username=config.ssh_username or "root",
+                        password=(
+                            config.ssh_password
+                            if config.ssh_password is not None
+                            else (None if config.ssh_key_path else config.password)
+                        ),
+                        key_path=config.ssh_key_path,
+                        key_passphrase=config.ssh_key_passphrase,
+                        host_key_fingerprint=config.ssh_host_key_fingerprint,
+                        timeout=config.ssh_timeout,
+                    ).collect_entries(since_timestamp=since_timestamp, limit=1000)
+
+                    if pg_sys_entries:
+                        seen_keys = {
+                            (e.timestamp, e.event_type, e.device_mac) for e in log_entries
+                        }
+                        added = 0
+                        for pg_entry in pg_sys_entries:
+                            dedup_key = (
+                                pg_entry.timestamp,
+                                pg_entry.event_type,
+                                pg_entry.device_mac,
+                            )
+                            if dedup_key not in seen_keys:
+                                log_entries.append(pg_entry)
+                                seen_keys.add(dedup_key)
+                                added += 1
+                        log.info(
+                            "postgres_system_events_collected",
+                            count=added,
+                        )
+                except Exception as e:
+                    log.warning("system_log_postgres_collection_failed", error=str(e))
+
             if not log_entries:
                 log.info(
                     "no_new_events",

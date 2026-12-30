@@ -361,3 +361,26 @@ class TestLogCollector:
         # Both should have ws_manager as None
         assert collector_default._ws_manager is None
         assert collector_explicit._ws_manager is None
+
+    def test_api_collector_continues_to_alarms_when_events_404(self) -> None:
+        """UniFi 11+ /stat/event 404 should not skip get_alarms()."""
+        from unifi_scanner.api.exceptions import UnifiAPIError
+
+        mock_client = MagicMock()
+        mock_client.get_events.side_effect = UnifiAPIError(
+            "Endpoint not found: /proxy/network/api/s/default/stat/event"
+        )
+        mock_client.get_alarms.return_value = [
+            {
+                "time": 1705084800000,
+                "key": "EVT_AP_Lost_Contact",
+                "msg": "AP[Living Room] was disconnected",
+            }
+        ]
+
+        collector = APILogCollector(client=mock_client, site="default")
+        entries = collector.collect(include_ips_events=False)
+
+        mock_client.get_alarms.assert_called_once_with(site="default")
+        assert len(entries) == 1
+        assert entries[0].event_type == "EVT_AP_Lost_Contact"

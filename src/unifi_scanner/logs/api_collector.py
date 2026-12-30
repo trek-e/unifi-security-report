@@ -11,6 +11,7 @@ from typing import List, Optional
 import structlog
 
 from unifi_scanner.api import UnifiClient
+from unifi_scanner.api.exceptions import UnifiAPIError
 from unifi_scanner.models import LogEntry
 from unifi_scanner.utils.timestamps import normalize_timestamp
 
@@ -119,10 +120,26 @@ class APILogCollector:
 
         try:
             if include_events:
-                events = self.client.get_events(
-                    site=self.site,
-                    history_hours=effective_history_hours,
-                )
+                try:
+                    events = self.client.get_events(
+                        site=self.site,
+                        history_hours=effective_history_hours,
+                    )
+                except UnifiAPIError as e:
+                    if (
+                        getattr(e, "status_code", None) == 404
+                        or "Endpoint not found" in str(e)
+                        or "404" in str(e)
+                    ):
+                        logger.info(
+                            "api_events_endpoint_unavailable",
+                            site=self.site,
+                            error=str(e),
+                        )
+                        events = []
+                    else:
+                        raise
+
                 parsed_events = self._parser.parse_api_events(events)
                 entries.extend(parsed_events)
                 # Log at INFO if no events found to help diagnose issues

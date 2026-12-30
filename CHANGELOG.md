@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to it.
 
+## [v0.8.2b] - 2026-12-29
+
+### Added
+- **Legacy Device State Mapping**: `DeviceStats.from_api_response()` now maps legacy `/stat/device` integer `state` values (`0` -> `OFFLINE`, `6` -> `HEARTBEAT_MISSED`, `11` -> `ISOLATED`, etc.) so offline/disconnected devices are flagged `CRITICAL` even without `UNIFI_API_KEY`.
+- **Wired Uplink Speed Degradation Check**: Added `DeviceHealthAnalyzer._check_uplink_speed()` to flag wired uplinks negotiating below `max_speed` (e.g., `100 Mbps (FE)` instead of `1000 Mbps (GbE)`).
+- **UniFi 11+ PostgreSQL System Event Collection**: Added `PostgresSystemLogCollector` (`logs.system_log`) and matching rules for `DEVICE_UNREACHABLE`, `DEVICE_UNREACHABLE_WITH_DOWNLINKS_V2`, `DEVICE_RECONNECTED`, `NEGOTIATED_LOW_UPLINK_PORT_SPEED`, `POWER_SUPERVISOR_POWER_CYCLE_TRIGGERED_DEVICE`, `NETWORK_WAN_*`, `ISP_*`, `AP_DETECTED_RADAR_V2`, and `AP_CHANGED_CHANNELS`.
+
+### Fixed
+- **REST `/stat/event` 404 Isolation**: `APILogCollector` now handles 404 on `/stat/event` (UniFi 11+) without aborting `get_alarms()`.
+- **WebSocket Buffer Saturation & Event Matching**: `WebSocketManager` skips noisy `sta:sync` frames so they cannot overflow the 10,000-event ring buffer or short-circuit SSH fallback; `parse_unifi_events` captures `EVT_AP_*`/`EVT_SW_*`/`EVT_GW_*`/`EVT_WAN_*` events, and wireless/connectivity rules match `wu.*` and mixed-case `EVT_AP_Disconnected`.
+- **Health Template Formatting**: `health_section.html` and `health_section.txt` now format `uplink` thresholds in `Mbps` and omit percentage metrics on `state`/`poe`/`lifecycle` findings.
+
 ## [v0.8.1b] - 2026-12-14
 
 ### Changed

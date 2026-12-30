@@ -154,12 +154,15 @@ class WebSocketManager:
     def _on_event(self, event: BufferedEvent) -> None:
         """Handle incoming WebSocket event.
 
-        Callback passed to client.listen(). Adds parsed WiFi events
-        to the thread-safe buffer.
+        Callback passed to client.listen(). Adds parsed WiFi/device events
+        to the thread-safe buffer, skipping noisy sta:sync telemetry frames
+        that would otherwise saturate the ring buffer.
 
         Args:
-            event: Parsed WiFi event from WebSocket.
+            event: Parsed event from WebSocket.
         """
+        if event.event_type == "sta:sync":
+            return
         self._buffer.add(event)
         logger.debug(
             "websocket_event_buffered",

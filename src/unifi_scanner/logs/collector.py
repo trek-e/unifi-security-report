@@ -180,11 +180,12 @@ class LogCollector:
 
         # Merge WS + API events (deduplicate by timestamp + message)
         merged_events = self._merge_events(ws_events, api_events)
+        meaningful_events = [e for e in merged_events if e.event_type != "sta:sync"]
 
-        # Check if we have enough entries (WS + API combined)
-        if len(merged_events) >= self.min_entries or api_succeeded:
+        # Check if we have enough entries (WS + API combined, excluding noisy sta:sync)
+        if len(meaningful_events) >= self.min_entries or api_succeeded:
             # Don't try SSH if we have enough or API succeeded
-            if len(merged_events) >= self.min_entries:
+            if len(meaningful_events) >= self.min_entries:
                 logger.info(
                     "log_collection_complete",
                     sources=sources,
@@ -195,10 +196,10 @@ class LogCollector:
                 return merged_events
 
             # API succeeded but insufficient entries, try SSH if enabled
-            if len(merged_events) < self.min_entries:
+            if len(meaningful_events) < self.min_entries:
                 logger.info(
                     "api_insufficient_entries",
-                    entries=len(merged_events),
+                    entries=len(meaningful_events),
                     min_required=self.min_entries,
                 )
 

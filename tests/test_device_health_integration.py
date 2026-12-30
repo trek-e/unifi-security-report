@@ -419,6 +419,79 @@ class TestFullPipelineMock:
         assert "Critical Issues" in html
         assert "Warnings" in html
 
+    async def test_legacy_offline_device_and_degraded_uplink_speed(self, empty_report):
+        """Legacy integer state=0 marks offline AP critical, and FE uplink triggers warning."""
+        offline_ap = DeviceStats.from_api_response(
+            {
+                "mac": "e4:38:83:45:a8:8d",
+                "name": "Living Room",
+                "model": "UAP6MP",
+                "type": "uap",
+                "state": 0,
+            }
+        )
+        fe_ap = DeviceStats.from_api_response(
+            {
+                "mac": "aa:bb:cc:dd:ee:01",
+                "name": "Garage",
+                "model": "U6-Lite",
+                "type": "uap",
+                "state": 1,
+                "uptime": 86400,
+                "uplink": {
+                    "type": "wire",
+                    "speed": 100,
+                    "max_speed": 1000,
+                    "uplink_device_name": "End of the Line Club",
+                    "uplink_remote_port": 4,
+                },
+            }
+        )
+        wireless_mesh_ap = DeviceStats.from_api_response(
+            {
+                "mac": "aa:bb:cc:dd:ee:02",
+                "name": "Loft Mesh",
+                "model": "U6-Mesh",
+                "type": "uap",
+                "state": 1,
+                "uplink": {
+                    "type": "wireless",
+                    "speed": 300,
+                    "max_speed": 1000,
+                },
+            }
+        )
+
+        analyzer = DeviceHealthAnalyzer()
+        health_result = analyzer.analyze_devices([offline_ap, fe_ap, wireless_mesh_ap])
+
+        assert health_result.devices_with_critical == 1
+        assert health_result.devices_with_warnings == 1
+        assert health_result.healthy_devices == 1
+        assert len(health_result.critical_findings) == 1
+        assert health_result.critical_findings[0].category == "state"
+        assert health_result.critical_findings[0].device_name == "Living Room"
+        assert "OFFLINE" in health_result.critical_findings[0].description
+
+        assert len(health_result.warning_findings) == 1
+        uplink_warn = health_result.warning_findings[0]
+        assert uplink_warn.category == "uplink"
+        assert uplink_warn.title == "Degraded Uplink Speed"
+        assert "100 Mbps (FE)" in uplink_warn.description
+        assert "1000 Mbps (GbE)" in uplink_warn.description
+        assert "End of the Line Club Port 4" in uplink_warn.description
+
+        generator = ReportGenerator()
+        html = await generator.generate_html(empty_report, health_analysis=health_result)
+        text = await generator.generate_text(empty_report, health_analysis=health_result)
+
+        for output in (html, text):
+            assert "Device Offline" in output
+            assert "Degraded Uplink Speed" in output
+            assert "100 Mbps" in output
+            assert "1000 Mbps" in output
+            assert "1.0%" not in output
+
     async def test_full_pipeline_produces_valid_text(self, sample_device_stats, empty_report):
         """Full pipeline from raw data to text should work correctly."""
         # Simulate the pipeline

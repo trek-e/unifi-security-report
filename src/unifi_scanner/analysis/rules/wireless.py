@@ -83,10 +83,11 @@ class ClientFlappingRule(StatefulRule):
         self._roam_events_by_client = {}
 
     def process(self, entry: LogEntry) -> Optional[Finding]:
-        if entry.event_type not in ("EVT_WU_Roam", "EVT_WG_Roam"):
+        if entry.event_type not in ("EVT_WU_Roam", "EVT_WG_Roam", "wu.roam"):
             return None
 
-        client_mac = (entry.raw_data or {}).get("user")
+        raw = entry.raw_data or {}
+        client_mac = raw.get("user") or raw.get("mac") or entry.device_mac
         if not client_mac:
             return None
 
@@ -153,7 +154,7 @@ WIRELESS_RULES: List[Rule] = [
     # LOW: Client roaming (WIFI-01)
     Rule(
         name="client_roaming",
-        event_types=["EVT_WU_Roam", "EVT_WG_Roam"],
+        event_types=["EVT_WU_Roam", "EVT_WG_Roam", "wu.roam"],
         category=Category.WIRELESS,
         severity=Severity.LOW,
         title_template="[Wireless] Client roamed from {ap_from_name} to {ap_to_name}",
@@ -169,7 +170,7 @@ WIRELESS_RULES: List[Rule] = [
     # LOW: Band switching (WIFI-02)
     Rule(
         name="band_switch",
-        event_types=["EVT_WU_RoamRadio", "EVT_WG_RoamRadio"],
+        event_types=["EVT_WU_RoamRadio", "EVT_WG_RoamRadio", "wu.roam_radio"],
         category=Category.WIRELESS,
         severity=Severity.LOW,
         title_template="[Wireless] Client switched from {radio_from_display} to {radio_to_display} on {device_name}",
@@ -185,7 +186,7 @@ WIRELESS_RULES: List[Rule] = [
     # MEDIUM: AP channel change (WIFI-03)
     Rule(
         name="ap_channel_change",
-        event_types=["EVT_AP_ChannelChange"],
+        event_types=["EVT_AP_ChannelChange", "AP_CHANGED_CHANNELS"],
         category=Category.WIRELESS,
         severity=Severity.MEDIUM,
         title_template="[Wireless] AP {device_name} changed channel from {channel_from} to {channel_to}",
@@ -207,7 +208,12 @@ WIRELESS_RULES: List[Rule] = [
     # MEDIUM: DFS radar detected (WIFI-04)
     Rule(
         name="dfs_radar_detected",
-        event_types=["EVT_AP_RADAR_DETECTED", "EVT_AP_Interference", "EVT_AP_ChannelChange"],
+        event_types=[
+            "EVT_AP_RADAR_DETECTED",
+            "EVT_AP_Interference",
+            "EVT_AP_ChannelChange",
+            "AP_DETECTED_RADAR_V2",
+        ],
         category=Category.WIRELESS,
         severity=Severity.MEDIUM,
         title_template="[Wireless] DFS radar detected on {device_name}",
@@ -230,7 +236,7 @@ WIRELESS_RULES: List[Rule] = [
     # MEDIUM: Client flapping (WIFI-06)
     ClientFlappingRule(
         name="client_flapping",
-        event_types=["EVT_WU_Roam", "EVT_WG_Roam"],
+        event_types=["EVT_WU_Roam", "EVT_WG_Roam", "wu.roam"],
         category=Category.WIRELESS,
         severity=Severity.MEDIUM,
         title_template="[Wireless] Client flapping detected ({roam_count} roams)",

@@ -12,6 +12,31 @@ from pydantic import BaseModel, ConfigDict, Field
 from unifi_scanner.models.enums import Severity
 
 
+LEGACY_DEVICE_STATE_MAP: Dict[int, str] = {
+    0: "OFFLINE",
+    1: "ONLINE",
+    2: "PENDING",
+    4: "UPDATING",
+    5: "PROVISIONING",
+    6: "HEARTBEAT_MISSED",
+    7: "ADOPTING",
+    9: "ADOPTION_FAILED",
+    10: "ADOPTION_FAILED",
+    11: "ISOLATED",
+}
+
+
+def _parse_positive_int(value: Any) -> Optional[int]:
+    """Parse a positive integer from API payload, returning None otherwise."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, TypeError):
+        return None
+    return parsed if parsed > 0 else None
+
+
 class DeviceStats(BaseModel):
     """Normalized device statistics from UniFi stat/device API.
 
@@ -67,6 +92,21 @@ class DeviceStats(BaseModel):
     )
     poe_limited_ports: List[int] = Field(
         default_factory=list, description="Switch port indices with PoE LIMITED state"
+    )
+    uplink_type: Optional[str] = Field(
+        default=None, description="Uplink type (e.g., wire, wireless)"
+    )
+    uplink_speed: Optional[int] = Field(
+        default=None, description="Current uplink negotiated speed in Mbps"
+    )
+    uplink_max_speed: Optional[int] = Field(
+        default=None, description="Maximum supported uplink speed in Mbps"
+    )
+    uplink_device_name: Optional[str] = Field(
+        default=None, description="Upstream device name"
+    )
+    uplink_remote_port: Optional[int] = Field(
+        default=None, description="Upstream switch port index"
     )
 
     @property
@@ -158,6 +198,30 @@ class DeviceStats(BaseModel):
                         if temperature_c is not None:
                             has_temperature = True
 
+        raw_state = response.get("state")
+        state: Optional[str] = None
+        if isinstance(raw_state, int) and not isinstance(raw_state, bool):
+            state = LEGACY_DEVICE_STATE_MAP.get(raw_state)
+        elif isinstance(raw_state, str) and raw_state.strip():
+            state = raw_state.strip().upper()
+
+        uplink = response.get("uplink")
+        uplink_type: Optional[str] = None
+        uplink_speed: Optional[int] = None
+        uplink_max_speed: Optional[int] = None
+        uplink_device_name: Optional[str] = None
+        uplink_remote_port: Optional[int] = None
+        if isinstance(uplink, dict):
+            raw_uplink_type = uplink.get("type")
+            if raw_uplink_type:
+                uplink_type = str(raw_uplink_type).lower()
+            uplink_speed = _parse_positive_int(uplink.get("speed"))
+            uplink_max_speed = _parse_positive_int(uplink.get("max_speed"))
+            raw_uplink_dev = uplink.get("uplink_device_name")
+            if raw_uplink_dev:
+                uplink_device_name = str(raw_uplink_dev)
+            uplink_remote_port = _parse_positive_int(uplink.get("uplink_remote_port"))
+
         return cls(
             mac=response.get("mac") or "",
             name=response.get("name") or "Unknown",
@@ -168,6 +232,12 @@ class DeviceStats(BaseModel):
             uptime_seconds=response.get("uptime"),
             temperature_c=temperature_c,
             has_temperature=has_temperature,
+            state=state,
+            uplink_type=uplink_type,
+            uplink_speed=uplink_speed,
+            uplink_max_speed=uplink_max_speed,
+            uplink_device_name=uplink_device_name,
+            uplink_remote_port=uplink_remote_port,
         )
 
     @classmethod

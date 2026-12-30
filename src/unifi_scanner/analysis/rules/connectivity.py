@@ -13,7 +13,7 @@ CONNECTIVITY_RULES: List[Rule] = [
     # SEVERE: Access point lost contact
     Rule(
         name="ap_lost_contact",
-        event_types=["EVT_AP_Lost_Contact", "EVT_AP_DISCONNECTED"],
+        event_types=["EVT_AP_Lost_Contact", "EVT_AP_DISCONNECTED", "EVT_AP_Disconnected"],
         category=Category.CONNECTIVITY,
         severity=Severity.SEVERE,
         title_template="[Connectivity] Access point {device_name} went offline",
@@ -53,7 +53,14 @@ CONNECTIVITY_RULES: List[Rule] = [
     # SEVERE: Gateway WAN down
     Rule(
         name="gateway_wan_down",
-        event_types=["EVT_GW_WAN_DISCONNECTED", "EVT_GW_WAN_DOWN", "EVT_WAN_FAILOVER"],
+        event_types=[
+            "EVT_GW_WAN_DISCONNECTED",
+            "EVT_GW_WAN_DOWN",
+            "EVT_WAN_FAILOVER",
+            "NETWORK_WAN_FAILED_2",
+            "NETWORK_WAN_FAILED_TEMPORARY_2",
+            "NETWORK_WAN_FAILED_MULTIPLE_TIMES_2",
+        ],
         category=Category.CONNECTIVITY,
         severity=Severity.SEVERE,
         title_template="[Connectivity] Internet connection lost on {device_name}",
@@ -107,7 +114,7 @@ CONNECTIVITY_RULES: List[Rule] = [
     # LOW: Client connected (informational)
     Rule(
         name="client_connected",
-        event_types=["EVT_WU_Connected", "EVT_WG_Connected", "EVT_LU_Connected"],
+        event_types=["EVT_WU_Connected", "EVT_WG_Connected", "EVT_LU_Connected", "wu.connected"],
         category=Category.CONNECTIVITY,
         severity=Severity.LOW,
         title_template="[Connectivity] Client connected to {device_name}",
@@ -121,7 +128,12 @@ CONNECTIVITY_RULES: List[Rule] = [
     # LOW: Client disconnected (informational)
     Rule(
         name="client_disconnected",
-        event_types=["EVT_WU_Disconnected", "EVT_WG_Disconnected", "EVT_LU_Disconnected"],
+        event_types=[
+            "EVT_WU_Disconnected",
+            "EVT_WG_Disconnected",
+            "EVT_LU_Disconnected",
+            "wu.disconnected",
+        ],
         category=Category.CONNECTIVITY,
         severity=Severity.LOW,
         title_template="[Connectivity] Client disconnected from {device_name}",
@@ -131,5 +143,66 @@ CONNECTIVITY_RULES: List[Rule] = [
             "network activity and could be the client leaving range or shutting down."
         ),
         remediation_template=None,  # LOW severity - no remediation needed
+    ),
+    # SEVERE: UniFi 11+ device unreachable
+    Rule(
+        name="device_unreachable",
+        event_types=["DEVICE_UNREACHABLE", "DEVICE_UNREACHABLE_WITH_DOWNLINKS_V2"],
+        category=Category.CONNECTIVITY,
+        severity=Severity.SEVERE,
+        title_template="[Connectivity] Device {device_name} became unreachable",
+        description_template=(
+            "{message} ({device_mac}) ({event_type}). The device lost contact with the UniFi controller."
+        ),
+        remediation_template=(
+            "1. Check if the device has power - verify the PoE switch port or power adapter\n"
+            "2. Check physical Ethernet cabling and patch panel/wall jack connections\n"
+            "3. Inspect the upstream switch port status and PoE budget\n"
+            "4. Power cycle the device or PoE port if it remains unresponsive"
+        ),
+    ),
+    # LOW: UniFi 11+ device reconnected
+    Rule(
+        name="device_reconnected",
+        event_types=["DEVICE_RECONNECTED"],
+        category=Category.CONNECTIVITY,
+        severity=Severity.LOW,
+        title_template="[Connectivity] Device {device_name} reconnected",
+        description_template="{message} ({device_mac}) ({event_type}).",
+        remediation_template=None,
+    ),
+    # MEDIUM: UniFi 11+ low uplink port speed negotiated (e.g., FE instead of GbE)
+    Rule(
+        name="uplink_low_speed",
+        event_types=["NEGOTIATED_LOW_UPLINK_PORT_SPEED"],
+        category=Category.CONNECTIVITY,
+        severity=Severity.MEDIUM,
+        title_template="[Connectivity] Low uplink speed negotiated for {device_name}",
+        description_template=(
+            "{message} ({device_mac}) ({event_type}). A wired uplink negotiated below its rated link speed "
+            "(e.g., 100 Mbps FE instead of GbE)."
+        ),
+        remediation_template=(
+            "1. Inspect Ethernet cabling, RJ45 terminations, and wall jacks for damaged pairs\n"
+            "2. Verify upstream switch port speed and auto-negotiation settings\n"
+            "3. Test with a known-good Cat5e/Cat6 patch cable to isolate cable vs. port issues"
+        ),
+    ),
+    # MEDIUM: UniFi 11+ PoE auto-recovery power cycle
+    Rule(
+        name="poe_auto_power_cycle",
+        event_types=["POWER_SUPERVISOR_POWER_CYCLE_TRIGGERED_DEVICE"],
+        category=Category.CONNECTIVITY,
+        severity=Severity.MEDIUM,
+        title_template="[Connectivity] PoE power cycle triggered for {device_name}",
+        description_template=(
+            "{message} ({device_mac}) ({event_type}). UniFi auto-recovery power-cycled the PoE port "
+            "after losing connectivity."
+        ),
+        remediation_template=(
+            "1. Check PoE Ethernet cabling and terminations for intermittent contact\n"
+            "2. Verify upstream switch PoE power budget is not exhausted\n"
+            "3. Monitor the device for repeated power cycles or hardware instability"
+        ),
     ),
 ]

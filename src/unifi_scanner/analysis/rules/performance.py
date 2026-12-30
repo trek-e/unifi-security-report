@@ -110,4 +110,20 @@ PERFORMANCE_RULES: List[Rule] = [
             "5. Change to a less congested channel using the RF scan feature"
         ),
     ),
+    # MEDIUM: ISP high latency or packet loss (UniFi 11+)
+    Rule(
+        name="isp_degradation",
+        event_types=["ISP_HIGH_LATENCY_2", "ISP_PACKET_LOSS_2"],
+        category=Category.PERFORMANCE,
+        severity=Severity.MEDIUM,
+        title_template="[Performance] ISP latency or packet loss detected",
+        description_template=(
+            "{message} ({event_type}). Elevated latency or packet loss was reported on your internet connection."
+        ),
+        remediation_template=(
+            "1. Check modem/ONT signal levels and status lights\n"
+            "2. Inspect the WAN Ethernet cable between gateway and modem\n"
+            "3. Contact your ISP if latency or packet loss persists"
+        ),
+    ),
 ]

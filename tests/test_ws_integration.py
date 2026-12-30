@@ -538,3 +538,32 @@ class TestWebSocketManagerIntegration:
         assert mock_client_class.call_count == 1
 
         manager.stop()
+
+    def test_ws_manager_skips_noisy_sta_sync_and_parses_ap_events(self) -> None:
+        """WebSocketManager ignores sta:sync frames while buffering real AP/WiFi events."""
+        from unifi_scanner.api.websocket import parse_unifi_events
+        from unifi_scanner.api.ws_manager import WebSocketManager
+
+        manager = WebSocketManager()
+        manager._running = True
+        manager._on_event(
+            BufferedEvent(
+                timestamp=datetime.now(timezone.utc),
+                event_type="sta:sync",
+                data={"mac": "aa:bb:cc:dd:ee:ff"},
+            )
+        )
+        assert len(manager.drain_events()) == 0
+
+        raw_ap_event = (
+            '{"meta":{"message":"events"},'
+            '"data":[{"key":"EVT_AP_Lost_Contact","ap":"e4:38:83:45:a8:8d","ap_name":"Living Room"}]}'
+        )
+        parsed = parse_unifi_events(raw_ap_event)
+        assert len(parsed) == 1
+        assert parsed[0].event_type == "EVT_AP_Lost_Contact"
+
+        manager._on_event(parsed[0])
+        drained = manager.drain_events()
+        assert len(drained) == 1
+        assert drained[0].event_type == "EVT_AP_Lost_Contact"
