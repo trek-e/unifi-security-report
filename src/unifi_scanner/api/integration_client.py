@@ -16,6 +16,7 @@ import httpx
 import structlog
 
 from unifi_scanner.config import UnifiSettings
+from unifi_scanner.utils.crypto import create_pqc_ssl_context
 
 from .exceptions import (
     AuthenticationError,
@@ -74,7 +75,7 @@ class UnifiIntegrationClient:
             else float(self.settings.connect_timeout)
         )
         self._client = httpx.Client(
-            verify=verify_ssl,
+            verify=create_pqc_ssl_context(verify_ssl),
             timeout=timeout,
             headers={
                 "X-API-Key": self._api_key,

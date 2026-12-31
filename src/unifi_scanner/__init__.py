@@ -11,5 +11,5 @@ Features:
 - Robust connection handling with retry and backoff
 """
 
-__version__ = "0.8.2b"
+__version__ = "0.9.0b"
 __all__ = ["__version__"]

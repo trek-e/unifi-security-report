@@ -9,6 +9,8 @@ from typing import List, Optional
 
 import structlog
 
+from unifi_scanner.utils.crypto import create_pqc_ssl_context
+
 from unifi_scanner.models.report import Report
 
 log = structlog.get_logger()
@@ -130,7 +132,7 @@ class EmailDelivery:
         msg.add_alternative(html_content, subtype="html")
 
         try:
-            context = ssl.create_default_context()
+            context = create_pqc_ssl_context(verify=True)
 
             if self.use_tls and self.smtp_port == 465:
                 # Implicit TLS (SMTPS) - connection encrypted from start

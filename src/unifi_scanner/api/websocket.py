@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import structlog
 
 from unifi_scanner.models import DeviceType
+from unifi_scanner.utils.crypto import create_pqc_ssl_context
 
 if TYPE_CHECKING:
     from websockets.asyncio.client import ClientConnection
@@ -264,16 +265,12 @@ class UnifiWebSocketClient:
         return f"{ws_url}/wss/s/{self._site}/events"
 
     def _get_ssl_context(self) -> ssl.SSLContext:
-        """Create SSL context for WebSocket connection.
+        """Create PQC-enabled SSL context for WebSocket connection.
 
         Returns:
             SSLContext configured based on verify_ssl setting.
         """
-        ctx = ssl.create_default_context()
-        if not self._verify_ssl:
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-        return ctx
+        return create_pqc_ssl_context(self._verify_ssl)
 
     def _get_cookie_header(self) -> str:
         """Format cookies as HTTP header value, refreshing from provider if set."""

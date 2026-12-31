@@ -14,7 +14,7 @@ For why hybrid mode differs from integration-only mode, see [About the Architect
 
 ### Option A: Local Console in Hybrid Mode (Recommended)
 
-Hybrid mode (`UNIFI_API_MODE=auto`) combines the official v11 Integration API (device telemetry, pending devices, zone-based firewall posture) with the local session/WebSocket API (events, alarms, IPS, device temperatures):
+Hybrid mode (`UNIFI_API_MODE=auto`) combines the official v11 Integration API (device telemetry, pending devices, zone-based firewall posture) with the local session/WebSocket API (UniFi 11+ v2 `system-log/all` operational/security events, `/stat/device` temperatures and uplink speeds, and WebSocket WiFi frames, with PostgreSQL over SSH as fallback):
 
 ```bash
 export UNIFI_HOST="192.168.1.1"

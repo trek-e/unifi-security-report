@@ -105,8 +105,14 @@ class ClientFlappingRule(StatefulRule):
             ap_names: Set[str] = set()
             for e in events:
                 raw = e.raw_data or {}
-                ap_from = raw.get("ap_from_name", raw.get("ap_from", ""))
-                ap_to = raw.get("ap_to_name", raw.get("ap_to", ""))
+                ap_from = (
+                    raw.get("ap_from_name")
+                    or raw.get("ap_from")
+                    or raw.get("ap_name")
+                    or raw.get("ap")
+                    or ""
+                )
+                ap_to = raw.get("ap_to_name") or raw.get("ap_to") or ""
                 if ap_from:
                     ap_names.add(ap_from)
                 if ap_to:
@@ -160,7 +166,7 @@ WIRELESS_RULES: List[Rule] = [
         title_template="[Wireless] Client roamed from {ap_from_name} to {ap_to_name}",
         description_template=(
             "A client device roamed to access point {device_name} "
-            "(EVT_WU_Roam for users, EVT_WG_Roam for guests). This is normal wireless "
+            "({event_type}). This is normal wireless "
             "mobility behavior - the client moved between APs while maintaining its "
             "network connection. Signal: {rssi_quality} ({rssi} dBm). Frequent roaming may indicate coverage overlap or "
             "signal strength issues, but occasional roaming is expected."
@@ -176,23 +182,23 @@ WIRELESS_RULES: List[Rule] = [
         title_template="[Wireless] Client switched from {radio_from_display} to {radio_to_display} on {device_name}",
         description_template=(
             "A client device switched radio bands on {device_name} "
-            "(EVT_WU_RoamRadio/EVT_WG_RoamRadio). This typically happens when band "
+            "({event_type}). This typically happens when band "
             "steering moves clients between 2.4GHz and 5GHz frequencies. 5GHz offers "
             "faster speeds but shorter range, while 2.4GHz has better wall penetration. "
             "Band switching is normal WiFi optimization behavior."
         ),
         remediation_template=None,  # LOW severity - no remediation needed
     ),
-    # MEDIUM: AP channel change (WIFI-03)
+    # MEDIUM: AP channel change (WIFI-03, legacy controller)
     Rule(
         name="ap_channel_change",
-        event_types=["EVT_AP_ChannelChange", "AP_CHANGED_CHANNELS"],
+        event_types=["EVT_AP_ChannelChange"],
         category=Category.WIRELESS,
         severity=Severity.MEDIUM,
         title_template="[Wireless] AP {device_name} changed channel from {channel_from} to {channel_to}",
         description_template=(
-            "Access point {device_name} changed its wireless channel "
-            "(EVT_AP_ChannelChange). This usually happens automatically when the AP "
+            "Access point {device_name} changed its wireless channel from {channel_from} to {channel_to} "
+            "({event_type}). This usually happens automatically when the AP "
             "detects interference from neighboring networks or devices and moves to "
             "a cleaner channel. Frequent channel changes may indicate a congested "
             "wireless environment."
@@ -218,8 +224,8 @@ WIRELESS_RULES: List[Rule] = [
         severity=Severity.MEDIUM,
         title_template="[Wireless] DFS radar detected on {device_name}",
         description_template=(
-            "Access point {device_name} detected radar on a DFS (Dynamic Frequency Selection) "
-            "channel (EVT_AP_RADAR_DETECTED) and must vacate the channel for 30 minutes per FCC "
+            "{message} ({event_type}). Access point {device_name} detected radar on a DFS "
+            "(Dynamic Frequency Selection) channel and must vacate the channel for 30 minutes per FCC "
             "regulations. DFS channels (52-144 in 5GHz) are shared with weather radar and "
             "military systems. Radar detection causes temporary channel changes and may briefly "
             "affect clients."
@@ -242,7 +248,7 @@ WIRELESS_RULES: List[Rule] = [
         title_template="[Wireless] Client flapping detected ({roam_count} roams)",
         description_template=(
             "Client {client_mac} roamed {roam_count} times during this analysis period "
-            "(EVT_WU_Roam / EVT_WG_Roam), which suggests unstable connectivity. The client moved between: {aps_involved}. "
+            "({event_type}), which suggests unstable connectivity. The client moved between: {aps_involved}. "
             "Frequent roaming (flapping) typically indicates coverage gaps, interference, "
             "or misconfigured roaming thresholds."
         ),
@@ -253,5 +259,18 @@ WIRELESS_RULES: List[Rule] = [
             "4. Consider adjusting Min-RSSI settings if using BSS Transition\n"
             "5. If client is stationary, it may have a faulty wireless adapter"
         ),
+    ),
+    # LOW: UniFi 11+ AP channel change (routine Channel Optimization / WiFi AI)
+    Rule(
+        name="ap_channel_change_v11",
+        event_types=["AP_CHANGED_CHANNELS"],
+        category=Category.WIRELESS,
+        severity=Severity.LOW,
+        title_template="[Wireless] AP {device_name} changed channel from {channel_from} to {channel_to}",
+        description_template=(
+            "{message} ({event_type}). Routine channel changes typically occur during "
+            "UniFi's scheduled Channel Optimization (WiFi AI) or automatic interference avoidance."
+        ),
+        remediation_template=None,
     ),
 ]

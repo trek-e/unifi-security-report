@@ -12,6 +12,7 @@ import httpx
 import structlog
 
 from unifi_scanner.models import DeviceType
+from unifi_scanner.utils.crypto import create_pqc_ssl_context
 
 from .endpoints import get_endpoints
 from .exceptions import AuthenticationError, ConnectionError
@@ -130,7 +131,7 @@ def _probe_port(
     Raises:
         httpx.RequestError: Connection or request failed.
     """
-    with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+    with httpx.Client(verify=create_pqc_ssl_context(verify_ssl), timeout=timeout) as client:
         response = client.get(f"https://{host}:{port}/status")
 
         # Check response content for UniFi OS / UDM indicators

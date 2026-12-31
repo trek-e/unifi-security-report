@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 import paramiko
 import structlog
 
+from unifi_scanner.utils.crypto import PQC_SSH_DISABLED_ALGORITHMS
+
 from .ssh_collector import SSHCollectionError, WarningHostKeyPolicy, _FingerprintVerifyPolicy
 
 logger = structlog.get_logger(__name__)
@@ -178,6 +180,7 @@ class MongoIPSCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             else:
                 client.connect(
@@ -188,6 +191,7 @@ class MongoIPSCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             logger.debug("mongo_ssh_connected", host=self.host)
             return client

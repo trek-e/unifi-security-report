@@ -12,10 +12,15 @@ import structlog
 
 from unifi_scanner.api import UnifiClient
 from unifi_scanner.api.exceptions import UnifiAPIError
-from unifi_scanner.models import LogEntry
+from unifi_scanner.models import LogEntry, LogSource
 from unifi_scanner.utils.timestamps import normalize_timestamp
 
 from .parser import LogParser
+from .system_log_normalizer import (
+    SYSTEM_EVENT_KEYS,
+    normalize_system_log_entry,
+    normalize_threat_alert,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -69,6 +74,7 @@ class APILogCollector:
         self.since_timestamp = since_timestamp
         self._parser = LogParser()
         self.raw_ips_events: list[dict] = []
+        self.v2_system_log_succeeded: bool = False
 
     def collect(
         self,
@@ -93,6 +99,8 @@ class APILogCollector:
         """
         entries: List[LogEntry] = []
         self.raw_ips_events = []
+        self.v2_system_log_succeeded = False
+        legacy_events_unavailable = False
 
         since_utc: Optional[datetime] = None
         if self.since_timestamp is not None:
@@ -137,20 +145,21 @@ class APILogCollector:
                             error=str(e),
                         )
                         events = []
+                        legacy_events_unavailable = True
                     else:
                         raise
 
                 parsed_events = self._parser.parse_api_events(events)
                 entries.extend(parsed_events)
                 # Log at INFO if no events found to help diagnose issues
-                if len(events) == 0:
+                if len(events) == 0 and not legacy_events_unavailable:
                     logger.info(
                         "api_events_empty",
                         site=self.site,
                         history_hours=effective_history_hours,
                         hint="Controller may have no events, or API endpoint may differ",
                     )
-                else:
+                elif len(events) > 0:
                     logger.debug(
                         "api_events_collected",
                         raw_count=len(events),
@@ -158,14 +167,62 @@ class APILogCollector:
                     )
 
             if include_alarms:
-                alarms = self.client.get_alarms(site=self.site)
-                parsed_alarms = self._parser.parse_api_events(alarms)
-                entries.extend(parsed_alarms)
-                logger.debug(
-                    "api_alarms_collected",
-                    raw_count=len(alarms),
-                    parsed_count=len(parsed_alarms),
-                )
+                try:
+                    alarms = self.client.get_alarms(site=self.site)
+                    parsed_alarms = self._parser.parse_api_events(alarms)
+                    entries.extend(parsed_alarms)
+                    logger.debug(
+                        "api_alarms_collected",
+                        raw_count=len(alarms),
+                        parsed_count=len(parsed_alarms),
+                    )
+                except UnifiAPIError as e:
+                    err_str = str(e)
+                    if any(tok in err_str for tok in ("400", "404", "InvalidObject", "Endpoint not found")):
+                        logger.info(
+                            "api_alarms_endpoint_unavailable",
+                            site=self.site,
+                            error=err_str,
+                        )
+                    else:
+                        raise
+
+            if include_events and legacy_events_unavailable:
+                import time
+
+                end_ms = int(time.time() * 1000)
+                if since_utc is not None:
+                    start_ms = max(0, int((since_utc - timedelta(minutes=5)).timestamp() * 1000))
+                else:
+                    start_ms = end_ms - (effective_history_hours * 60 * 60 * 1000)
+
+                try:
+                    v2_rows = self.client.get_system_logs(
+                        site=self.site,
+                        start=start_ms,
+                        end=end_ms,
+                        categories=["UNIFI_DEVICES", "INTERNET_AND_WAN", "SOFTWARE_UPDATES"],
+                    )
+                    if isinstance(v2_rows, list):
+                        v2_entries = [
+                            normalize_system_log_entry(row, source=LogSource.API)
+                            for row in v2_rows
+                            if isinstance(row, dict) and row.get("key") in SYSTEM_EVENT_KEYS
+                        ]
+                        entries.extend(v2_entries)
+                        self.v2_system_log_succeeded = True
+                        logger.info(
+                            "v2_system_log_events_collected",
+                            site=self.site,
+                            raw_count=len(v2_rows),
+                            matched_count=len(v2_entries),
+                        )
+                except Exception as v2_err:
+                    logger.warning(
+                        "v2_system_log_collection_failed",
+                        site=self.site,
+                        error=str(v2_err),
+                    )
 
         except Exception as e:
             raise APICollectionError(
@@ -175,15 +232,15 @@ class APILogCollector:
 
         if include_ips_events:
             # Isolate optional IPS endpoint so 404/unsupported controllers don't discard events/alarms
+            import time
+
+            end_ms = int(time.time() * 1000)
+            if since_utc is not None:
+                start_ms = max(0, int((since_utc - timedelta(minutes=5)).timestamp() * 1000))
+            else:
+                start_ms = end_ms - (effective_history_hours * 60 * 60 * 1000)
+
             try:
-                import time
-
-                end_ms = int(time.time() * 1000)
-                if since_utc is not None:
-                    start_ms = max(0, int((since_utc - timedelta(minutes=5)).timestamp() * 1000))
-                else:
-                    start_ms = end_ms - (effective_history_hours * 60 * 60 * 1000)
-
                 ips_events = self.client.get_ips_events(
                     site=self.site,
                     start=start_ms,
@@ -216,6 +273,38 @@ class APILogCollector:
                 )
             except Exception as e:
                 logger.warning("api_ips_events_skipped", site=self.site, error=str(e))
+
+            if not self.raw_ips_events and (legacy_events_unavailable or self.v2_system_log_succeeded):
+                try:
+                    v2_sec_rows = self.client.get_system_logs(
+                        site=self.site,
+                        start=start_ms,
+                        end=end_ms,
+                        categories=["SECURITY"],
+                    )
+                    if isinstance(v2_sec_rows, list):
+                        v2_threats: list[dict] = []
+                        for row in v2_sec_rows:
+                            if not isinstance(row, dict):
+                                continue
+                            key = str(row.get("key") or "")
+                            if key.startswith("THREAT"):
+                                alert = normalize_threat_alert(row)
+                                alert["_source"] = "v2_system_log"
+                                v2_threats.append(alert)
+                        if v2_threats:
+                            self.raw_ips_events = v2_threats
+                            logger.info(
+                                "v2_security_events_collected",
+                                site=self.site,
+                                count=len(v2_threats),
+                            )
+                except Exception as v2_sec_err:
+                    logger.warning(
+                        "v2_security_collection_failed",
+                        site=self.site,
+                        error=str(v2_sec_err),
+                    )
 
         # Filter by since_timestamp if provided (client-side filtering)
         # UniFi API doesn't support timestamp filtering on events endpoint

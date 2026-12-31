@@ -1,5 +1,5 @@
 # UniFi Security Report - Docker Compose Configuration
-# v0.8.2b - Offline device state & uplink speed checks, UniFi 11+ PostgreSQL system events
+# v0.9.0b - UniFi v2 system-log API, rich event parameters, and Post-Quantum Cryptography (PQC)
 
 services:
   unifi-security-report:

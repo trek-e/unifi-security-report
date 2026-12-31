@@ -15,6 +15,10 @@ from paramiko import MissingHostKeyPolicy, PKey
 import structlog
 
 from unifi_scanner.models import DeviceType, LogEntry
+from unifi_scanner.utils.crypto import (
+    PQC_SSH_DISABLED_ALGORITHMS,
+    format_sha256_fingerprint,
+)
 
 from .parser import LogParser
 
@@ -40,7 +44,7 @@ class WarningHostKeyPolicy(MissingHostKeyPolicy):
     ) -> None:
         """Log warning when host key is not in known_hosts."""
         key_type = key.get_name()
-        fingerprint = key.get_fingerprint().hex(":")
+        fingerprint = format_sha256_fingerprint(key)
         logger.warning(
             "ssh_host_key_not_verified",
             hostname=hostname,
@@ -82,6 +86,13 @@ class _FingerprintVerifyPolicy(MissingHostKeyPolicy):
             raise paramiko.SSHException(
                 f"Host key fingerprint mismatch for {hostname}: "
                 f"expected {self.raw_expected}, got {actual}"
+            )
+        if not self.is_sha256:
+            logger.warning(
+                "ssh_host_key_md5_deprecated",
+                hostname=hostname,
+                sha256_fingerprint=format_sha256_fingerprint(key),
+                hint="Update UNIFI_SSH_HOST_KEY_FINGERPRINT to the SHA256 fingerprint",
             )
         logger.info(
             "ssh_host_key_verified",
@@ -302,6 +313,7 @@ class SSHLogCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             else:
                 # Password-based authentication
@@ -313,6 +325,7 @@ class SSHLogCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             logger.debug("ssh_connected", host=self.host, port=self.port)
             return client

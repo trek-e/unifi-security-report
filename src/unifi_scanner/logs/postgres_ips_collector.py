@@ -16,6 +16,7 @@ from typing import Any
 import paramiko  # type: ignore[import-untyped]
 import structlog
 
+from unifi_scanner.utils.crypto import PQC_SSH_DISABLED_ALGORITHMS
 from unifi_scanner.utils.timestamps import normalize_timestamp
 
 from .ssh_collector import (
@@ -23,6 +24,7 @@ from .ssh_collector import (
     WarningHostKeyPolicy,
     _FingerprintVerifyPolicy,
 )
+from .system_log_normalizer import normalize_threat_alert
 
 logger = structlog.get_logger(__name__)
 
@@ -139,6 +141,7 @@ class PostgresIPSCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             else:
                 client.connect(
@@ -149,6 +152,7 @@ class PostgresIPSCollector:
                     timeout=self.timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    disabled_algorithms=PQC_SSH_DISABLED_ALGORITHMS,
                 )
             logger.debug("postgres_ssh_connected", host=self.host)
             return client
@@ -284,113 +288,4 @@ class PostgresIPSCollector:
 
     def _normalize_alert(self, row: dict[str, Any]) -> dict[str, Any]:
         """Normalize a PostgreSQL logs.system_log row to an IPS alert dict."""
-        raw_params = row.get("parameters")
-        if isinstance(raw_params, str):
-            try:
-                raw_params = json.loads(raw_params)
-            except json.JSONDecodeError:
-                raw_params = {}
-        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
-
-        src_ip_data = params.get("SRC_IP") or params.get("SRC_CLIENT") or {}
-        if not isinstance(src_ip_data, dict):
-            src_ip_data = {}
-        src_ip = str(
-            src_ip_data.get("ip")
-            or src_ip_data.get("target_id")
-            or src_ip_data.get("name")
-            or ""
-        )
-
-        dst_ip_data = params.get("DST_IP") or params.get("DST_CLIENT") or {}
-        if not isinstance(dst_ip_data, dict):
-            dst_ip_data = {}
-        dst_ip = str(
-            dst_ip_data.get("ip")
-            or dst_ip_data.get("target_id")
-            or dst_ip_data.get("name")
-            or ""
-        )
-
-        device_data = params.get("DEVICE") or {}
-        if not isinstance(device_data, dict):
-            device_data = {}
-        device_name = str(device_data.get("name") or "")
-        device_model = str(device_data.get("model") or "")
-
-        raw_ts = row.get("timestamp")
-        if raw_ts is None:
-            raw_ts = row.get("time")
-        if raw_ts is not None:
-            try:
-                timestamp = normalize_timestamp(raw_ts)
-            except (ValueError, TypeError, OverflowError, OSError):
-                timestamp = datetime.now(timezone.utc)
-        else:
-            timestamp = datetime.now(timezone.utc)
-
-        key = str(row.get("key") or "")
-        inner_alert = params.get("inner_alert")
-        if not isinstance(inner_alert, dict):
-            inner_alert = {}
-
-        raw_action = str(
-            inner_alert.get("action")
-            or params.get("ACTION")
-            or ("blocked" if any(t in key.upper() for t in ("BLOCK", "DROP", "REJECT")) else "allowed")
-        ).lower()
-
-        raw_sev = row.get("severity")
-        if raw_sev is None:
-            raw_sev = inner_alert.get("severity") or params.get("SEVERITY") or "MEDIUM"
-        if isinstance(raw_sev, int) and not isinstance(raw_sev, bool):
-            severity_int = raw_sev if raw_sev in (1, 2, 3) else 2
-            severity_str = {1: "HIGH", 2: "MEDIUM", 3: "LOW"}.get(severity_int, "MEDIUM")
-        else:
-            severity_str = str(raw_sev).upper()
-            severity_map = {"HIGH": 1, "CRITICAL": 1, "SEVERE": 1, "MEDIUM": 2, "LOW": 3}
-            severity_int = severity_map.get(severity_str, 2)
-
-        signature = str(
-            inner_alert.get("signature")
-            or params.get("SIGNATURE")
-            or params.get("signature")
-            or (
-                "Blocked Threat (signature details unavailable)"
-                if raw_action in ("blocked", "drop", "reject")
-                else "Detected Threat (signature details unavailable)"
-            )
-        )
-        signature_id = int(
-            inner_alert.get("signature_id") or params.get("signature_id") or 0
-        )
-        category_raw = str(
-            inner_alert.get("category")
-            or params.get("catname")
-            or params.get("category")
-            or raw_action
-        )
-
-        src_port = inner_alert.get("src_port") or params.get("SRC_PORT")
-        dest_port = inner_alert.get("dest_port") or params.get("DST_PORT")
-        proto = str(inner_alert.get("proto") or params.get("PROTO") or "")
-
-        return {
-            "_id": str(row.get("id") or row.get("_id") or ""),
-            "timestamp": timestamp,
-            "src_ip": src_ip,
-            "dest_ip": dst_ip,
-            "severity": severity_int,
-            "severity_str": severity_str,
-            "device_name": device_name,
-            "device_model": device_model,
-            "site_id": str(row.get("site_id") or ""),
-            "key": key,
-            "signature": signature,
-            "signature_id": signature_id,
-            "category_raw": category_raw,
-            "action": raw_action,
-            "proto": proto,
-            "src_port": int(src_port) if isinstance(src_port, (int, str)) and str(src_port).isdigit() else None,
-            "dest_port": int(dest_port) if isinstance(dest_port, (int, str)) and str(dest_port).isdigit() else None,
-        }
+        return normalize_threat_alert(row)

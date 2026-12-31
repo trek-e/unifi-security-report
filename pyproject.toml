@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unifi-scanner"
-version = "0.8.2b"
+version = "0.9.0b"
 description = "Translate cryptic UniFi logs into understandable findings with actionable remediation"
 readme = "README.md"
 license = "MIT"
@@ -39,7 +39,8 @@ dependencies = [
     "python-dotenv>=1.0",
     "orjson>=3.11.5",
     "python-dateutil>=2.8",
-    "paramiko>=4.0.0",
+    "paramiko>=5.0.0",
+    "cryptography>=45.0.0",
     "APScheduler>=3.11.2,<4.0",
     "websockets>=14.0",
     "cloudflare>=4.3.1",

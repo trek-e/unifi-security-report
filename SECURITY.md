@@ -4,12 +4,10 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.6.x   | :white_check_mark: |
-| 0.5.x   | :white_check_mark: |
-| 0.4.x   | :white_check_mark: |
-| 0.3.x   | :white_check_mark: |
-| 0.2.x   | :x:                |
-| 0.1.x   | :x:                |
+| 0.9.x   | :white_check_mark: |
+| 0.8.x   | :white_check_mark: |
+| 0.7.x   | :x:                |
+| 0.6.x   | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -70,9 +68,16 @@ docker run -v ~/.ssh/unifi_scanner_key:/run/secrets/ssh_key:ro ...
 ### Container Security
 
 - Container runs as non-root user (`appuser`, UID 1000)
-- Minimal base image (`python:3.12-slim-bookworm`)
+- Minimal base image (`python:3.12-slim-trixie`, Debian 13 with OpenSSL 3.5+)
 - No unnecessary packages or tools installed
 - Health check endpoint does not expose sensitive data
+
+### Post-Quantum Cryptography (PQC)
+
+Starting in `v0.9.0b`, outbound TLS and SSH connections are configured for hybrid post-quantum key exchange:
+
+- **TLS (HTTPS, WebSocket, SMTP)**: Uses `create_pqc_ssl_context()` enforcing TLS 1.2+ and preferring OpenSSL 3.5+ NIST FIPS 203 ML-KEM hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) over TLS 1.3.
+- **SSH (PostgreSQL / Syslog / MongoDB fallback)**: Requires Paramiko 5.0+ supporting `mlkem768x25519-sha256` hybrid PQ key exchange, disables legacy SHA-1 KEX, CBC/3DES ciphers, and `ssh-dss`, and defaults to `SHA256:` host key fingerprints.
 
 ### Data Handling
 

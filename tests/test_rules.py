@@ -24,28 +24,28 @@ class TestRuleAggregation:
     """Tests for rule aggregation and counting."""
 
     def test_all_rules_count(self):
-        """Verify total rule count is 35 (4 + 11 + 6 + 7 + 5 + 2)."""
-        assert len(ALL_RULES) == 35, f"Expected 35 rules, got {len(ALL_RULES)}"
+        """Verify total rule count is 38 (4 + 12 + 6 + 8 + 6 + 2)."""
+        assert len(ALL_RULES) == 38, f"Expected 38 rules, got {len(ALL_RULES)}"
 
     def test_security_rules_count(self):
         """Verify security has 4 rules."""
         assert len(SECURITY_RULES) == 4
 
     def test_connectivity_rules_count(self):
-        """Verify connectivity has 11 rules."""
-        assert len(CONNECTIVITY_RULES) == 11
+        """Verify connectivity has 12 rules."""
+        assert len(CONNECTIVITY_RULES) == 12
 
     def test_performance_rules_count(self):
         """Verify performance has 6 rules."""
         assert len(PERFORMANCE_RULES) == 6
 
     def test_system_rules_count(self):
-        """Verify system has 7 rules."""
-        assert len(SYSTEM_RULES) == 7
+        """Verify system has 8 rules."""
+        assert len(SYSTEM_RULES) == 8
 
     def test_wireless_rules_count(self):
-        """Verify wireless has 5 rules."""
-        assert len(WIRELESS_RULES) == 5
+        """Verify wireless has 6 rules."""
+        assert len(WIRELESS_RULES) == 6
 
     def test_health_rules_count(self):
         """Verify health has 2 rules (PoE disconnect/overload)."""

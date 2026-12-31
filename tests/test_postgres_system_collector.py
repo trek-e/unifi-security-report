@@ -128,3 +128,123 @@ class TestPostgresSystemLogCollector:
         assert by_rule["dfs_radar_detected"].severity == Severity.MEDIUM
         assert by_rule["isp_degradation"].severity == Severity.MEDIUM
         assert by_rule["isp_degradation"].category == Category.PERFORMANCE
+
+    def test_normalizes_rich_v11_events_without_unknown_placeholders(self) -> None:
+        collector = PostgresSystemLogCollector(host="192.168.0.1", username="root")
+        rows = [
+            {
+                "id": "ch-1",
+                "key": "AP_CHANGED_CHANNELS",
+                "timestamp": 1798704250162,
+                "severity": "LOW",
+                "parameters": {
+                    "DEVICE": {"name": "ToyLoft-IW-4P", "target_id": "f4:e2:c6:bb:59:c9"},
+                    "PREVIOUS_CHANNEL": {"name": "1", "target_id": "1", "radio_band": "ng"},
+                    "CHANNEL": {"name": "6", "target_id": "6", "radio_band": "ng"},
+                },
+            },
+            {
+                "id": "rad-1",
+                "key": "AP_DETECTED_RADAR_V2",
+                "timestamp": 1798704300000,
+                "severity": "MEDIUM",
+                "parameters": {
+                    "DEVICE": {"name": "Office-IW-4P", "target_id": "f4:e2:c6:bb:37:ed"},
+                    "CHANNEL": {"name": "128"},
+                    "FREQUENCY": {"name": "5 GHz"},
+                },
+            },
+            {
+                "id": "isp-1",
+                "key": "ISP_HIGH_LATENCY_2",
+                "timestamp": 1798704400000,
+                "severity": "MEDIUM",
+                "parameters": {
+                    "CONSOLE_NAME": {"name": "Dream Machine Pro"},
+                    "WAN_ID": {"name": "WAN1"},
+                    "ISP_NAME": {"name": "Ting Fiber"},
+                    "LATENCY": {"name": "31"},
+                    "PORT": {"name": "10"},
+                },
+            },
+            {
+                "id": "wan-1",
+                "key": "NETWORK_WAN_RESTORED_2",
+                "timestamp": 1798704500000,
+                "severity": "LOW",
+                "parameters": {
+                    "CONSOLE_NAME": {"name": "Dream Machine Pro"},
+                    "WAN_ID": {"name": "WAN1"},
+                    "ISP_NAME": {"name": "Ting Fiber"},
+                    "DURATION": {"name": "1m 21s"},
+                },
+            },
+            {
+                "id": "fw-1",
+                "key": "FIRMWARE_UPDATED_V2",
+                "timestamp": 1798704600000,
+                "severity": "LOW",
+                "parameters": {
+                    "DEVICE": {"name": "Dream Machine Pro", "target_id": "d8:b3:70:37:80:59"},
+                    "PREVIOUS_VERSION": {"name": "6.0.19"},
+                    "VERSION": {"name": "6.1.13"},
+                },
+            },
+            {
+                "id": "net-1",
+                "key": "NETWORK_UPDATED",
+                "timestamp": 1798704700000,
+                "severity": "MEDIUM",
+                "parameters": {
+                    "APPLICATION": {"name": "UniFi Network"},
+                    "CONSOLE_NAME": {"name": "Dream Machine Pro"},
+                    "PREVIOUS_VERSION": {"name": "11.1.65"},
+                    "VERSION": {"name": "11.1.69"},
+                },
+            },
+            {
+                "id": "dl-1",
+                "key": "DEVICE_UNREACHABLE_WITH_DOWNLINKS_V2",
+                "timestamp": 1798704800000,
+                "severity": "VERY_HIGH",
+                "parameters": {
+                    "DEVICE": {"name": "End of the Line Club", "target_id": "80:2a:a8:9c:74:58"},
+                    "DEVICES": {"devices": [{"name": "Living Room"}, {"name": "Garage"}]},
+                },
+            },
+        ]
+
+        mock_ssh = MagicMock()
+        mock_stdout = MagicMock()
+        mock_stderr = MagicMock()
+        mock_stdout.read.return_value = (
+            "\n".join(json.dumps(r) for r in rows) + "\n"
+        ).encode("utf-8")
+        mock_stderr.read.return_value = b""
+        mock_stdout.channel.recv_exit_status.return_value = 0
+        mock_ssh.exec_command.return_value = (MagicMock(), mock_stdout, mock_stderr)
+
+        with patch.object(collector, "_connect", return_value=mock_ssh):
+            entries = collector.collect_entries()
+
+        engine = AnalysisEngine(registry=get_default_registry())
+        findings = engine.analyze(entries)
+        assert len(engine.unknown_event_types) == 0
+        assert len(findings) == 7
+
+        by_rule = {f.metadata.get("rule_name"): f for f in findings}
+        ch = by_rule["ap_channel_change_v11"]
+        assert ch.severity == Severity.LOW
+        assert ch.title == "[Wireless] AP ToyLoft-IW-4P changed channel from 1 to 6"
+        assert "2.4 GHz" in ch.description
+        assert "Unknown" not in ch.title
+        assert "EVT_AP_ChannelChange" not in ch.description
+
+        assert "Channel 128" in by_rule["dfs_radar_detected"].description
+        assert "31 ms" in by_rule["isp_degradation"].description
+        assert "Ting Fiber" in by_rule["isp_degradation"].description
+        assert by_rule["gateway_wan_restored"].severity == Severity.LOW
+        assert "1m 21s" in by_rule["gateway_wan_restored"].description
+        assert "6.0.19 to 6.1.13" in by_rule["firmware_upgraded"].description
+        assert "11.1.65 to 11.1.69" in by_rule["network_updated"].description
+        assert "Living Room, Garage" in by_rule["device_unreachable"].description

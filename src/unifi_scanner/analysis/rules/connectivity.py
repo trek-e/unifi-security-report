@@ -65,9 +65,8 @@ CONNECTIVITY_RULES: List[Rule] = [
         severity=Severity.SEVERE,
         title_template="[Connectivity] Internet connection lost on {device_name}",
         description_template=(
-            "Your gateway {device_name} has lost its WAN (internet) connection "
-            "(EVT_GW_WAN_DISCONNECTED). All internet-dependent services will be affected "
-            "until connectivity is restored."
+            "{message} ({event_type}). Your gateway {device_name} has lost its WAN (internet) connection. "
+            "All internet-dependent services will be affected until connectivity is restored."
         ),
         remediation_template=(
             "1. Check your modem or ONT - power cycle it if needed\n"
@@ -120,7 +119,7 @@ CONNECTIVITY_RULES: List[Rule] = [
         title_template="[Connectivity] Client connected to {device_name}",
         description_template=(
             "A client device connected to your network via {device_name} "
-            "(EVT_WU_Connected/EVT_WG_Connected/EVT_LU_Connected). This is normal "
+            "({event_type}). This is normal "
             "network activity logged for awareness."
         ),
         remediation_template=None,  # LOW severity - no remediation needed
@@ -139,7 +138,7 @@ CONNECTIVITY_RULES: List[Rule] = [
         title_template="[Connectivity] Client disconnected from {device_name}",
         description_template=(
             "A client device disconnected from your network via {device_name} "
-            "(EVT_WU_Disconnected/EVT_WG_Disconnected/EVT_LU_Disconnected). This is normal "
+            "({event_type}). This is normal "
             "network activity and could be the client leaving range or shutting down."
         ),
         remediation_template=None,  # LOW severity - no remediation needed
@@ -204,5 +203,15 @@ CONNECTIVITY_RULES: List[Rule] = [
             "2. Verify upstream switch PoE power budget is not exhausted\n"
             "3. Monitor the device for repeated power cycles or hardware instability"
         ),
+    ),
+    # LOW: UniFi 11+ gateway WAN restored
+    Rule(
+        name="gateway_wan_restored",
+        event_types=["NETWORK_WAN_RESTORED_2"],
+        category=Category.CONNECTIVITY,
+        severity=Severity.LOW,
+        title_template="[Connectivity] Internet connection restored on {device_name}",
+        description_template="{message} ({event_type}).",
+        remediation_template=None,
     ),
 ]

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to it.
 
+## [v0.9.0b] - 2026-12-31
+
+### Added
+- **Post-Quantum Cryptography (PQC) Upgrade**:
+  - Upgraded container base image from `python:3.12-slim-bookworm` to `python:3.12-slim-trixie` (Debian 13 with OpenSSL 3.5+ native NIST FIPS 203 ML-KEM support).
+  - Added `create_pqc_ssl_context()` and `get_pqc_capabilities()` in `unifi_scanner.utils.crypto`, configuring TLS 1.2+ with `X25519MLKEM768` / `SecP256r1MLKEM768` / `SecP384r1MLKEM1024` across HTTPS, WebSocket, and SMTP clients.
+  - Upgraded `paramiko>=5.0.0` (supporting `mlkem768x25519-sha256` hybrid PQ SSH KEX), disabled legacy SHA-1 KEX / CBC / 3DES / `ssh-dss` algorithms, and switched default SSH host key warnings to `SHA256:` fingerprints.
+- **UniFi Network v2 `system-log/all` HTTP API**: Added `UnifiClient.get_system_logs()` and integrated v2 `system-log/all` into `APILogCollector` for both operational events (`UNIFI_DEVICES`, `INTERNET_AND_WAN`, `SOFTWARE_UPDATES`) and `SECURITY` (`THREAT%`) alerts—eliminating legacy `/list/alarm` 400 errors and unnecessary SSH syslog fallback warnings, with PostgreSQL over SSH retained as fallback.
+- **Rich UniFi 11+ Parameter Extraction & Rules**: Added shared `system_log_normalizer.py` extracting `channel_from`, `channel_to`, `radio_band_display` (`2.4 GHz`/`5 GHz`/`6 GHz`), radar channel/frequency, ISP name/latency, WAN duration/count, firmware versions, and unreachable downlinks; added rules `ap_channel_change_v11` (`LOW`), `gateway_wan_restored` (`LOW`), and `network_updated` (`LOW`), plus `FIRMWARE_UPDATED_V2` support.
+
+### Fixed
+- **Eliminated `Unknown to Unknown` Channel Messages & Hardcoded `EVT_*` Labels**: `AnalysisEngine` and wireless/connectivity rules now render real channel numbers, dynamic `({event_type})` tags, and WebSocket `wu.*` / `EVT_*` device fields cleanly.
+
 ## [v0.8.2b] - 2026-12-29
 
 ### Added

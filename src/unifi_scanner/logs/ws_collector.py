@@ -167,23 +167,36 @@ class WSLogCollector:
             LogEntry with mapped fields.
         """
         # Extract MAC address from event data
-        mac = event.data.get("mac") or "unknown"
+        mac = (
+            event.data.get("mac")
+            or event.data.get("ap_mac")
+            or event.data.get("sw_mac")
+            or event.data.get("gw_mac")
+            or "unknown"
+        )
 
-        # Extract AP information
-        ap = event.data.get("ap_name") or event.data.get("ap", "unknown")
+        # Extract device/AP information
+        ap = (
+            event.data.get("ap_name")
+            or event.data.get("ap")
+            or event.data.get("sw_name")
+            or event.data.get("gw_name")
+            or "unknown"
+        )
         ap_to = event.data.get("ap_to_name") or event.data.get("ap_to", "")
 
-        # Format message based on event type
-        message_format = EVENT_MESSAGE_FORMATS.get(
-            event.event_type,
-            "{event_type}: {mac}",
-        )
-        message = message_format.format(
-            mac=mac,
-            ap=ap,
-            ap_to=ap_to,
-            event_type=event.event_type,
-        )
+        # Format message based on event type, preserving original msg for generic EVT_* frames
+        if event.event_type in EVENT_MESSAGE_FORMATS:
+            message = EVENT_MESSAGE_FORMATS[event.event_type].format(
+                mac=mac,
+                ap=ap,
+                ap_to=ap_to,
+                event_type=event.event_type,
+            )
+        elif event.data.get("msg"):
+            message = str(event.data["msg"])
+        else:
+            message = f"{event.event_type}: {mac}"
 
         # Get log level for metadata
         level = EVENT_LEVELS.get(event.event_type, "INFO")
@@ -194,6 +207,10 @@ class WSLogCollector:
             "source_type": "websocket",
         }
 
+        raw_data = dict(event.data)
+        if event.event_type == "wu.roam" and ap != "unknown":
+            raw_data.setdefault("ap_from_name", ap)
+
         return LogEntry(
             timestamp=event.timestamp,
             source=LogSource.WEBSOCKET,
@@ -201,6 +218,6 @@ class WSLogCollector:
             device_name=ap if ap != "unknown" else None,
             event_type=event.event_type,
             message=message,
-            raw_data=event.data,
+            raw_data=raw_data,
             metadata=metadata,
         )

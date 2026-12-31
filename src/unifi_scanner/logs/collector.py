@@ -83,6 +83,7 @@ class LogCollector:
         self.min_entries = min_entries
         self._ws_manager = ws_manager
         self.raw_ips_events: list[dict] = []
+        self.v2_system_log_succeeded: bool = False
 
     def collect(
         self,
@@ -121,6 +122,7 @@ class LogCollector:
         ws_events: list[LogEntry] = []
         api_events: list[LogEntry] = []
         api_succeeded = False  # Track whether API collection succeeded (even with 0 results)
+        self.v2_system_log_succeeded = False
         sources: list[str] = []
 
         # Try WebSocket first (if manager provided and running)
@@ -160,6 +162,7 @@ class LogCollector:
                 )
                 api_events = api_collector.collect()
                 self.raw_ips_events = api_collector.raw_ips_events
+                self.v2_system_log_succeeded = api_collector.v2_system_log_succeeded
                 api_succeeded = True  # API call succeeded, even if 0 entries
 
                 if api_events:
@@ -184,8 +187,8 @@ class LogCollector:
 
         # Check if we have enough entries (WS + API combined, excluding noisy sta:sync)
         if len(meaningful_events) >= self.min_entries or api_succeeded:
-            # Don't try SSH if we have enough or API succeeded
-            if len(meaningful_events) >= self.min_entries:
+            # Don't try SSH if we have enough, API succeeded, or v2 system-log succeeded
+            if len(meaningful_events) >= self.min_entries or self.v2_system_log_succeeded:
                 logger.info(
                     "log_collection_complete",
                     sources=sources,

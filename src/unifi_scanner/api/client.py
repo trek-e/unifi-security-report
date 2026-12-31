@@ -28,6 +28,7 @@ import structlog
 
 from unifi_scanner.config import UnifiSettings
 from unifi_scanner.models import DeviceType
+from unifi_scanner.utils.crypto import create_pqc_ssl_context
 
 from .auth import authenticate, detect_device_type, logout
 from .endpoints import get_api_prefix, get_endpoints
@@ -133,7 +134,7 @@ class UnifiClient:
 
         # Create HTTP client with cookie persistence
         self._client = httpx.Client(
-            verify=self.settings.verify_ssl,
+            verify=create_pqc_ssl_context(self.settings.verify_ssl),
             timeout=self.settings.connect_timeout,
         )
 
@@ -401,6 +402,70 @@ class UnifiClient:
 
         logger.debug("alarms_retrieved", count=len(alarms), site=site)
         return alarms
+
+    def get_system_logs(
+        self,
+        site: str,
+        start: Optional[int] = None,
+        end: Optional[int] = None,
+        categories: Optional[List[str]] = None,
+        page_size: int = 100,
+        max_pages: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve events from the UniFi Network v2 system-log/all endpoint."""
+        import time
+
+        self._ensure_connected()
+        assert self.device_type is not None  # For type checker
+
+        endpoints = get_endpoints(self.device_type)
+        endpoint = endpoints.system_log.format(site=site)
+
+        now_ms = int(time.time() * 1000)
+        end_ms = end if end is not None else now_ms
+        start_ms = start if start is not None else now_ms - (24 * 60 * 60 * 1000)
+
+        all_items: List[Dict[str, Any]] = []
+        for page in range(max_pages):
+            body: Dict[str, Any] = {
+                "timestampFrom": start_ms,
+                "timestampTo": end_ms,
+                "pageNumber": page,
+                "pageSize": page_size,
+            }
+            if categories:
+                body["categories"] = categories
+
+            response = self._request("POST", endpoint, json=body)
+            data = self._parse_json(response)
+
+            if isinstance(data, dict):
+                batch = data.get("data") or []
+                total_pages = data.get("total_page_count")
+            elif isinstance(data, list):
+                batch = data
+                total_pages = 1
+            else:
+                batch = []
+                total_pages = 1
+
+            if not isinstance(batch, list) or not batch:
+                break
+
+            all_items.extend(item for item in batch if isinstance(item, dict))
+
+            if isinstance(total_pages, int) and page + 1 >= total_pages:
+                break
+            if len(batch) < page_size:
+                break
+
+        logger.debug(
+            "v2_system_logs_retrieved",
+            count=len(all_items),
+            site=site,
+            categories=categories,
+        )
+        return all_items
 
     def get_ips_events(
         self,

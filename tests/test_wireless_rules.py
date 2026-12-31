@@ -22,8 +22,8 @@ class TestWirelessRulesStructure:
     """Tests for wireless rules structure and count."""
 
     def test_wireless_rules_exist(self):
-        """Verify WIRELESS_RULES has 5 rules."""
-        assert len(WIRELESS_RULES) == 5
+        """Verify WIRELESS_RULES has 6 rules."""
+        assert len(WIRELESS_RULES) == 6
 
     def test_all_rules_have_wireless_category(self):
         """All wireless rules must have WIRELESS category."""
@@ -121,6 +121,13 @@ class TestChannelChangeRule:
     def test_channel_change_has_remediation(self, channel_rule):
         """MEDIUM severity rules have remediation."""
         assert channel_rule.remediation_template is not None
+
+    def test_channel_change_v11_is_low_and_uses_extracted_channels(self):
+        """UniFi 11+ AP_CHANGED_CHANNELS is LOW severity and renders real channels."""
+        v11_rule = next((r for r in WIRELESS_RULES if r.name == "ap_channel_change_v11"), None)
+        assert v11_rule is not None
+        assert v11_rule.severity == Severity.LOW
+        assert v11_rule.matches("AP_CHANGED_CHANNELS", "ToyLoft-IW-4P changed 2.4 GHz channel from 1 to 6")
 
 
 class TestDfsRadarRule:

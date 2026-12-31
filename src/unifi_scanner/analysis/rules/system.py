@@ -13,12 +13,18 @@ SYSTEM_RULES: List[Rule] = [
     # LOW: Firmware upgraded successfully
     Rule(
         name="firmware_upgraded",
-        event_types=["EVT_AP_Upgraded", "EVT_SW_Upgraded", "EVT_GW_Upgraded", "EVT_DEVICE_UPGRADED"],
+        event_types=[
+            "EVT_AP_Upgraded",
+            "EVT_SW_Upgraded",
+            "EVT_GW_Upgraded",
+            "EVT_DEVICE_UPGRADED",
+            "FIRMWARE_UPDATED_V2",
+        ],
         category=Category.SYSTEM,
         severity=Severity.LOW,
         title_template="[System] Firmware upgraded on {device_name}",
         description_template=(
-            "Device {device_name} has been upgraded to new firmware (EVT_*_Upgraded). "
+            "{message} ({event_type}). Device {device_name} has been upgraded to new firmware. "
             "Firmware updates typically include bug fixes, security patches, and new features. "
             "The device may have rebooted to apply the update."
         ),
@@ -113,5 +119,15 @@ SYSTEM_RULES: List[Rule] = [
             "an update during low-traffic hours."
         ),
         remediation_template=None,  # LOW severity - no remediation needed
+    ),
+    # LOW: UniFi Network application updated (UniFi 11+)
+    Rule(
+        name="network_updated",
+        event_types=["NETWORK_UPDATED"],
+        category=Category.SYSTEM,
+        severity=Severity.LOW,
+        title_template="[System] UniFi Network updated on {device_name}",
+        description_template="{message} ({event_type}).",
+        remediation_template=None,
     ),
 ]

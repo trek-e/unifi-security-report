@@ -359,7 +359,13 @@ def run_report_job(*, raise_on_error: bool = False) -> bool:
             log.info("logs_collected", count=len(log_entries))
 
             # Collect UniFi 11+ operational/device events from PostgreSQL logs.system_log
-            if config.host and config.ssh_enabled and (config.ssh_key_path or config.ssh_password):
+            # only when the UniFi v2 HTTP system-log API did not already succeed.
+            if (
+                not collector.v2_system_log_succeeded
+                and config.host
+                and config.ssh_enabled
+                and (config.ssh_key_path or config.ssh_password)
+            ):
                 try:
                     from unifi_scanner.logs.postgres_system_collector import (
                         PostgresSystemLogCollector,
@@ -563,12 +569,20 @@ def run_report_job(*, raise_on_error: bool = False) -> bool:
                     )
 
             elif raw_ips_events:
-                ips_events = [IPSEvent.from_api_event(e) for e in raw_ips_events]
+                if any(
+                    isinstance(e, dict) and e.get("_source") == "v2_system_log"
+                    for e in raw_ips_events
+                ):
+                    ips_events = [IPSEvent.from_postgres_alert(e) for e in raw_ips_events]
+                    ips_source_label = "v2_system_log"
+                else:
+                    ips_events = [IPSEvent.from_api_event(e) for e in raw_ips_events]
+                    ips_source_label = "api"
                 ips_analyzer = IPSAnalyzer(event_threshold=10)
                 ips_analysis = ips_analyzer.process_events(ips_events)
                 log.info(
                     "ips_analysis_complete",
-                    source="api",
+                    source=ips_source_label,
                     event_count=len(ips_events),
                     blocked_threats=len(ips_analysis.blocked_threats),
                     detected_threats=len(ips_analysis.detected_threats),
@@ -820,6 +834,9 @@ def main() -> int:
     global _ws_manager
     print_banner(config)
     log.info("starting", version=__version__)
+    from unifi_scanner.utils.crypto import get_pqc_capabilities
+
+    log.info("crypto_pqc_status", **get_pqc_capabilities())
     update_health_status(HealthStatus.STARTING)
 
     # Set up signal handler for config reload (Unix only)

@@ -217,10 +217,23 @@ class AnalysisEngine:
         context["radio_to"] = raw.get("radio_to")
         context["radio_from_display"] = format_radio_band(raw.get("radio_from"))
         context["radio_to_display"] = format_radio_band(raw.get("radio_to"))
+        radio_band = raw.get("radio_band")
+        context["radio_band_display"] = (
+            raw.get("radio_band_display")
+            or (format_radio_band(str(radio_band)) if radio_band else "")
+        )
 
-        # Channel information
-        context["channel_from"] = raw.get("channel_from", "Unknown")
-        context["channel_to"] = raw.get("channel_to", raw.get("channel", "Unknown"))
+        # Channel information (top-level or nested UniFi 11+ parameters)
+        params = raw.get("parameters") if isinstance(raw.get("parameters"), dict) else {}
+        prev_ch_block = params.get("PREVIOUS_CHANNEL") if isinstance(params.get("PREVIOUS_CHANNEL"), dict) else {}
+        ch_block = params.get("CHANNEL") if isinstance(params.get("CHANNEL"), dict) else {}
+        context["channel_from"] = raw.get("channel_from") or prev_ch_block.get("name") or "Unknown"
+        context["channel_to"] = (
+            raw.get("channel_to")
+            or raw.get("channel")
+            or ch_block.get("name")
+            or "Unknown"
+        )
 
         # AP roaming fields
         context["ap_from"] = raw.get("ap_from", "Unknown")
